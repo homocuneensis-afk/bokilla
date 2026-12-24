@@ -1,0 +1,18 @@
+{
+  "name": "Bokilla — Boksalong & Lesekompass",
+  "short_name": "Bokilla",
+  "description": "Innsikt, leselyst og ekspedisjoner for ditt eget bibliotek, synkronisert med Google Sheets.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#F7F4EC",
+  "theme_color": "#186B52",
+  "lang": "nb-NO",
+  "icons": [
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

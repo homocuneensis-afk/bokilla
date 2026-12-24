@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="nb" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#186B52" />
+  <meta name="description" content="Bokilla — personlig boksalong, innsiktsmotor og ekspedisjonskart synkronisert med Google Sheets." />
+  <title>Bokilla — Boksalong &amp; Lesekompass</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./css/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" integrity="sha384-vsrfeLOOY6KuIYKDlmVH5UiBmgIdB1oEf7p01YgWHuqmOHfZr374+odEv96n9tNC" crossorigin="anonymous" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" integrity="sha384-lQXOAyZwHXE55JFyrOMB7nY2Wv+m5ZWNtJcHrd1rceRQXAYNLak8ukN5TjBTcIwz" crossorigin="anonymous" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Desktop Sidebar -->
+    <aside class="sidebar" aria-label="Hovednavigasjon">
+      <div class="brand">
+        <img src="./assets/icon.svg" alt="" class="brand__icon" />
+        <div>
+          <h1 class="brand__title">Bokilla</h1>
+          <p class="brand__sub">Boksalong &amp; Kompass</p>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-btn is-active" data-view="salon" type="button">
+          <span class="nav-btn__ico">✦</span>
+          <span>Salongen</span>
+        </button>
+        <button class="nav-btn" data-view="insights" type="button">
+          <span class="nav-btn__ico">◈</span>
+          <span>Innsikt &amp; Ekspedisjon</span>
+        </button>
+        <button class="nav-btn" data-view="library" type="button">
+          <span class="nav-btn__ico">▤</span>
+          <span>Biblioteket</span>
+        </button>
+        <button class="nav-btn" data-view="register" type="button">
+          <span class="nav-btn__ico">＋</span>
+          <span>Registrer &amp; Rydd</span>
+          <span class="nav-badge" id="cleanup-badge" hidden>0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar__footer">
+        <div class="sync-pill" id="sync-pill" title="Synkroniseringsstatus">
+          <span class="sync-dot" id="sync-dot"></span>
+          <span id="sync-label">Laster…</span>
+        </div>
+        <div class="sidebar__actions">
+          <button id="btn-sync-now" class="icon-btn" type="button" title="Synk nå">↻</button>
+          <button id="btn-theme" class="icon-btn" type="button" title="Bytt lys / mørk leselampe">☾</button>
+          <button id="btn-settings" class="icon-btn" type="button" title="Innstillinger">⚙</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="main-area">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar__mobile-brand">
+          <img src="./assets/icon.svg" alt="" class="brand__icon brand__icon--sm" />
+          <span class="topbar__title" id="topbar-title">Salongen</span>
+        </div>
+
+        <div class="quick-search">
+          <span class="quick-search__ico">⌕</span>
+          <input id="global-search" type="search" placeholder="Søk tittel, originaltittel, forfatter, hylle… (/)" autocomplete="off" />
+        </div>
+
+        <div class="topbar__controls">
+          <button id="btn-sync-mobile" class="icon-btn topbar__mobile-only" type="button" title="Synk nå">↻</button>
+          <button id="btn-theme-mobile" class="icon-btn topbar__mobile-only" type="button" title="Lys / mørk">☾</button>
+          <button id="btn-settings-mobile" class="icon-btn topbar__mobile-only" type="button" title="Innstillinger">⚙</button>
+        </div>
+      </header>
+
+      <!-- Unconfigured First-Run Banner -->
+      <section id="onboarding-card" class="onboarding-card" hidden>
+        <div class="onboarding-card__body">
+          <h2>Velkommen til Bokilla</h2>
+          <p>For å vise og oppdatere bokkatalogen din privat fra Google Sheets, koble til Apps Script-broen din eller skann QR-koden fra PC-en.</p>
+          <button id="btn-onboarding-settings" class="btn btn--primary" type="button">Koble til Google Sheets</button>
+        </div>
+      </section>
+
+      <!-- Preview Mode Notice -->
+      <div id="preview-banner" class="preview-banner" hidden>
+        <span><strong>Forhåndsvisning:</strong> Endringer lagres lokalt til du kobler til Google Apps Script under Innstillinger (⚙).</span>
+        <button id="btn-preview-connect" class="btn btn--ghost btn--sm" type="button">Koble til</button>
+      </div>
+
+      <!-- Offline Banner -->
+      <div id="offline-banner" class="offline-banner" hidden>
+        <span>Offline-modus: du kan søke og bla i hele katalogen, men lagring til Google Sheets krever nettforbindelse.</span>
+        <button id="btn-offline-retry" class="btn btn--ghost btn--sm" type="button">Prøv igjen</button>
+      </div>
+
+      <!-- VIEW 1: SALONGEN -->
+      <main id="view-salon" class="view is-active">
+        <section class="hero-strip">
+          <div>
+            <p class="eyebrow">Ditt personlige bibliotek</p>
+            <h2 class="page-heading">Velkommen inn i salongen</h2>
+            <p class="muted" id="salon-summary">Laster oversikt over hyllene dine…</p>
+          </div>
+          <div class="hero-kpis" id="hero-kpis"></div>
+        </section>
+
+        <!-- Reading Now -->
+        <section class="section-block">
+          <div class="section-head">
+            <h3>Leser nå</h3>
+            <span class="section-meta" id="reading-now-meta"></span>
+          </div>
+          <div id="reading-now-list" class="card-grid card-grid--reading-now"></div>
+        </section>
+
+        <!-- Lesebordet -->
+        <section class="section-block">
+          <div class="section-head">
+            <h3>Lesebordet</h3>
+            <span class="section-meta">Dine neste bøker som ligger klare</span>
+          </div>
+          <div id="reading-table-list" class="shelf-scroller"></div>
+        </section>
+
+        <!-- Oppdagelser (Insight -> Concrete Shelf Picks) -->
+        <section class="section-block">
+          <div class="section-head">
+            <h3>Oppdagelser i biblioteket ditt</h3>
+            <span class="section-meta">Mønstre fra lesevanene dine, koblet til uleste bøker i hylla</span>
+          </div>
+          <div id="insights-cards" class="insight-grid"></div>
+        </section>
+
+        <!-- Hva frister i kveld? -->
+        <section class="section-block tonight-panel">
+          <div class="section-head">
+            <div>
+              <h3>Hva frister i kveld?</h3>
+              <p class="muted">Filtrer på stemning, lengde eller uutforskede hyller og trekk 3 forslag fra egne bøker.</p>
+            </div>
+            <button id="btn-tonight-draw" class="btn btn--primary" type="button">Trekk på nytt ↻</button>
+          </div>
+          <div class="filter-chips" id="tonight-filters">
+            <button class="chip" data-tfilter="short" type="button">Kort (&le; 220 s)</button>
+            <button class="chip" data-tfilter="female" type="button">Kvinnelig forfatter</button>
+            <button class="chip" data-tfilter="translated" type="button">Oversatt</button>
+            <button class="chip" data-tfilter="untouched" type="button">Fra urørt hylle</button>
+            <button class="chip" data-tfilter="dark" type="button">Mørk stemning</button>
+            <button class="chip" data-tfilter="slow" type="button">Rolig tempo</button>
+          </div>
+          <p class="tonight-count muted" id="tonight-count"></p>
+          <div id="tonight-picks" class="card-grid card-grid--picks"></div>
+        </section>
+      </main>
+
+      <!-- VIEW 2: INNSIKT & EKSPEDISJON -->
+      <main id="view-insights" class="view">
+        <section class="section-head insights-top">
+          <div>
+            <p class="eyebrow">Analyse &amp; Motivasjon</p>
+            <h2 class="page-heading">Innsikt &amp; Ekspedisjoner</h2>
+          </div>
+          <div class="segmented" role="group" aria-label="Utvalg">
+            <button class="segmented__btn is-active" data-scope="owned_physical" type="button">Egne fysiske hyller</button>
+            <button class="segmented__btn" data-scope="all" type="button">Hele katalogen</button>
+          </div>
+        </section>
+
+        <!-- Annual Goal & Own-Shelf Meter -->
+        <section class="goal-banner" id="goal-banner"></section>
+
+        <!-- 3×3 Hylle-bingo -->
+        <section class="section-block">
+          <div class="section-head">
+            <div>
+              <h3>Hylle-bingo (<span id="bingo-year"></span>)</h3>
+              <p class="muted">Klikk på en rute for å se passende uleste bøker fra egne hyller.</p>
+            </div>
+            <span class="pill-accent" id="bingo-score">0 / 9</span>
+          </div>
+          <div id="bingo-grid" class="bingo-grid"></div>
+        </section>
+
+        <!-- 17-Shelf Exploration Map -->
+        <section class="section-block">
+          <div class="section-head">
+            <div>
+              <h3>Hyllekart</h3>
+              <p class="muted">Oversikt over hvor utforsket hver fysiske hylle er. Klikk for å åpne hylla i Biblioteket.</p>
+            </div>
+            <span class="section-meta" id="shelf-map-meta"></span>
+          </div>
+          <div id="editorial-shelf-map" class="shelf-map"></div>
+        </section>
+
+        <!-- Interactive Chart.js Graphs -->
+        <section class="charts-grid">
+          <article class="panel-card" id="chart-timeline-card">
+            <div class="panel-card__head">
+              <h3>Lesetakt per år</h3>
+              <span class="muted">Klikk på en søyle for å se bøkene</span>
+            </div>
+            <div class="chart-box"><canvas id="chart-timeline-years"></canvas><p class="chart-empty" hidden></p></div>
+          </article>
+
+          <article class="panel-card">
+            <div class="panel-card__head">
+              <h3>Månedsrytme</h3>
+              <span class="muted">Siste aktive år mot totalen</span>
+            </div>
+            <div class="chart-box"><canvas id="chart-timeline-months"></canvas></div>
+          </article>
+
+          <article class="panel-card" id="chart-gender-card">
+            <div class="panel-card__head">
+              <h3>Forfatterkjønn: Eiet vs. Lest</h3>
+              <span class="muted">Prosentandel (klikkbare søyler)</span>
+            </div>
+            <div class="chart-box"><canvas id="chart-gender"></canvas><p class="chart-empty" hidden></p></div>
+          </article>
+
+          <article class="panel-card">
+            <div class="panel-card__head">
+              <h3>Forfatterkjønn per årstid</h3>
+              <span class="muted">Fordeling blant leste bøker med dato</span>
+            </div>
+            <div class="chart-box"><canvas id="chart-gender-season"></canvas></div>
+          </article>
+
+          <article class="panel-card" id="chart-decade-card">
+            <div class="panel-card__head">
+              <h3>Utgivelsestiår</h3>
+              <span class="muted">Hvilke epoker samler du på vs. leser?</span>
+            </div>
+            <div class="chart-box"><canvas id="chart-decades"></canvas><p class="chart-empty" hidden></p></div>
+          </article>
+
+          <article class="panel-card" id="chart-scatter-card">
+            <div class="panel-card__head">
+              <h3>Boklengde vs. Lesetid</h3>
+              <span class="muted">Klikk et punkt for å åpne boka</span>
+            </div>
+            <div class="chart-box"><canvas id="chart-length-duration"></canvas><p class="chart-empty" hidden></p></div>
+          </article>
+        </section>
+
+        <!-- Editorial Panels: Countries, Translation Bridge, Mood×Tempo -->
+        <section class="editorial-grid">
+          <article class="panel-card">
+            <div class="panel-card__head">
+              <h3>Opprinnelsesland</h3>
+              <span class="muted">Mørk del = lest / Lys del = totalt</span>
+            </div>
+            <div id="editorial-countries" class="bar-list"></div>
+          </article>
+
+          <article class="panel-card">
+            <div class="panel-card__head">
+              <h3>Oversettelsesbroen</h3>
+              <span class="muted">Originalspråk → Språk (utgave)</span>
+            </div>
+            <div id="editorial-translations" class="bar-list"></div>
+          </article>
+
+          <article class="panel-card">
+            <div class="panel-card__head">
+              <h3>Stemning &times; Tempo</h3>
+              <span class="muted">Klikk en rute for å filtrere</span>
+            </div>
+            <div id="editorial-mood-matrix"></div>
+          </article>
+        </section>
+      </main>
+
+      <!-- VIEW 3: BIBLIOTEKET -->
+      <main id="view-library" class="view">
+        <section class="section-head">
+          <div>
+            <p class="eyebrow">Katalog &amp; Søk</p>
+            <h2 class="page-heading">Biblioteket</h2>
+          </div>
+          <div class="segmented" role="group" aria-label="Visningsmodus">
+            <button class="segmented__btn is-active" data-libmode="gallery" type="button">Omslag</button>
+            <button class="segmented__btn" data-libmode="shelves" type="button">Hyller</button>
+            <button class="segmented__btn" data-libmode="table" type="button">Tabell</button>
+          </div>
+        </section>
+
+        <!-- Scope tabs -->
+        <div class="subtabs" id="library-tabs">
+          <button class="subtab is-active" data-tab="all" type="button">Alle</button>
+          <button class="subtab" data-tab="owned" type="button">Egne hyller</button>
+          <button class="subtab" data-tab="table" type="button">Lesebordet</button>
+          <button class="subtab" data-tab="unread" type="button">Uleste</button>
+          <button class="subtab" data-tab="read" type="button">Leste</button>
+          <button class="subtab" data-tab="loaned" type="button">Utlånt</button>
+          <button class="subtab" data-tab="borrowed" type="button">Lånt / Digitalt</button>
+          <button class="subtab" data-tab="wishlist" type="button">Ønskeliste</button>
+        </div>
+
+        <!-- Facet Filters -->
+        <div class="facet-bar">
+          <select id="filter-shelf" aria-label="Hylle"><option value="">Alle hyller</option></select>
+          <select id="filter-genre" aria-label="Sjanger"><option value="">Alle sjangre</option></select>
+          <select id="filter-language" aria-label="Utgavespråk"><option value="">Alle utgavespråk</option></select>
+          <select id="filter-country" aria-label="Opprinnelsesland"><option value="">Alle land</option></select>
+          <select id="filter-gender" aria-label="Forfatterkjønn"><option value="">Alle kjønn</option></select>
+          <select id="filter-sort" aria-label="Sortering">
+            <option value="nr-asc">Nr. (stigende)</option>
+            <option value="title-asc">Tittel (A–Å)</option>
+            <option value="author-asc">Forfatter (A–Å)</option>
+            <option value="year-desc">Nyeste utgivelse</option>
+            <option value="dateRead-desc">Sist lest</option>
+            <option value="rating-desc">Høyest vurdering</option>
+            <option value="pages-asc">Kortest først</option>
+          </select>
+          <button id="btn-clear-filters" class="btn btn--ghost btn--sm" type="button">Nullstill</button>
+        </div>
+
+        <p class="muted" id="library-result-meta"></p>
+        <div id="library-container"></div>
+      </main>
+
+      <!-- VIEW 4: REGISTRER & OPPRYDDING -->
+      <main id="view-register" class="view">
+        <section class="section-head">
+          <div>
+            <p class="eyebrow">Vedlikehold &amp; Tilvekst</p>
+            <h2 class="page-heading">Registrer &amp; Opprydding</h2>
+          </div>
+          <div class="segmented" role="group">
+            <button class="segmented__btn is-active" data-regtab="add" type="button">Ny bok / Ønskeliste</button>
+            <button class="segmented__btn" data-regtab="cleanup" type="button">Oppryddingskø (<span id="cleanup-count-tab">0</span>)</button>
+          </div>
+        </section>
+
+        <!-- Add Book Panel -->
+        <section id="reg-add-panel" class="panel-card register-card">
+          <div class="lookup-box">
+            <div class="lookup-box__row">
+              <input id="lookup-input" type="text" placeholder="Skriv ISBN, tittel eller forfatter for auto-utfylling…" />
+              <button id="btn-lookup-search" class="btn btn--primary" type="button">Søk i NB / OL / Google</button>
+              <button id="btn-scan-barcode" class="btn btn--secondary" type="button">Skann strekkode</button>
+            </div>
+            <div id="scanner-box" class="scanner-box" hidden>
+              <div id="qr-reader-fallback"></div>
+              <video id="scanner-video" playsinline muted hidden></video>
+              <div class="scanner-box__bar">
+                <span id="scanner-status" class="muted">Starter kamera…</span>
+                <button id="btn-stop-scanner" class="btn btn--ghost btn--sm" type="button">Lukk kamera</button>
+              </div>
+            </div>
+            <div id="lookup-results" class="lookup-results"></div>
+            <div id="duplicate-warning" class="dup-warning" hidden></div>
+          </div>
+
+          <form id="add-book-form" class="book-form">
+            <div class="form-grid">
+              <label>Utgavetittel *<input name="editionTitle" required /></label>
+              <label>Originaltittel<input name="originalTitle" /></label>
+              <label>Forfatter / Redaktør *<input name="author" required /></label>
+              <label>Forfatter (Etternavn, Fornavn)<input name="authorSorted" /></label>
+              <label>Hylle / Plassering<input name="shelf" list="shelf-datalist" /></label>
+              <label>Eierstatus
+                <select name="ownerStatus">
+                  <option value="Egen">Egen</option>
+                  <option value="Ønskeliste">Ønskeliste</option>
+                  <option value="Lånt / Digitalt">Lånt / Digitalt</option>
+                  <option value="Utlånt">Utlånt</option>
+                </select>
+              </label>
+              <label>Hovedsjanger<input name="genre" list="genre-datalist" value="Roman" /></label>
+              <label>Undertema / Stikkord<input name="subtheme" /></label>
+              <label>Språk (utgave)<input name="editionLanguage" list="lang-datalist" value="Norsk" /></label>
+              <label>Originalspråk<input name="originalLanguage" list="lang-datalist" /></label>
+              <label>Forfatterkjønn
+                <select name="gender">
+                  <option value="Ukjent">Ukjent</option>
+                  <option value="Kvinne">Kvinne</option>
+                  <option value="Mann">Mann</option>
+                  <option value="Ikke-binær">Ikke-binær</option>
+                  <option value="Flere / Antologi">Flere / Antologi</option>
+                </select>
+              </label>
+              <label>Opprinnelsesland<input name="country" list="country-datalist" /></label>
+              <label>Forlag<input name="publisher" /></label>
+              <label>Utgivelsesår<input name="year" type="number" min="1000" max="2100" /></label>
+              <label>Sidetall<input name="pages" type="number" min="1" max="5000" /></label>
+              <label>Format
+                <select name="format">
+                  <option value="Paperback">Paperback</option>
+                  <option value="Hardcover">Hardcover</option>
+                  <option value="Digital">Digital</option>
+                  <option value="Lydbok">Lydbok</option>
+                </select>
+              </label>
+              <label>ISBN<input name="isbn" /></label>
+              <label>Omslag-URL (https://)<input name="coverUrl" type="url" /></label>
+              <label class="span-2">Notater / Beskrivelse<textarea name="notes" rows="2"></textarea></label>
+            </div>
+            <div class="form-actions">
+              <label class="check-inline"><input type="checkbox" name="addToTable" /> Legg rett på Lesebordet</label>
+              <button class="btn btn--primary" type="submit">Lagre i Bokkatalog</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Cleanup Queue Panel -->
+        <section id="reg-cleanup-panel" class="panel-card" hidden>
+          <p class="muted">Her finner du bibliotekeksemplarer til kontroll, rader med manglende tittel/forfatter, dupliserte <code>Nr.</code> og uvanlig eierstatus. «Fjern / Ikke min» setter eierstatus til <em>Returnert / Fjernet</em> (trygt og reversibelt — faktisk sletting av rader gjøres kun i Google Sheets).</p>
+          <div id="cleanup-list" class="cleanup-list"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav class="bottom-nav" aria-label="Mobilnavigasjon">
+    <button class="bottom-nav__btn is-active" data-view="salon" type="button"><span>✦</span><small>Salong</small></button>
+    <button class="bottom-nav__btn" data-view="insights" type="button"><span>◈</span><small>Innsikt</small></button>
+    <button class="bottom-nav__btn" data-view="library" type="button"><span>▤</span><small>Bibliotek</small></button>
+    <button class="bottom-nav__btn" data-view="register" type="button"><span>＋</span><small>Ny / Rydd</small></button>
+  </nav>
+
+  <!-- Book Detail Drawer -->
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden>
+    <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+      <button id="btn-close-drawer" class="drawer__close icon-btn" type="button" aria-label="Lukk">✕</button>
+      <div id="drawer-content"></div>
+    </aside>
+  </div>
+
+  <!-- Generic Modal (Ferdiglest / Edit / Bingo / Settings) -->
+  <div id="modal-backdrop" class="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal__head">
+        <h3 id="modal-title">Modal</h3>
+        <button id="btn-close-modal" class="icon-btn" type="button" aria-label="Lukk">✕</button>
+      </div>
+      <div id="modal-body" class="modal__body"></div>
+    </div>
+  </div>
+
+  <!-- Datalists populated dynamically from live sheet -->
+  <datalist id="shelf-datalist"></datalist>
+  <datalist id="genre-datalist"></datalist>
+  <datalist id="lang-datalist"></datalist>
+  <datalist id="country-datalist"></datalist>
+
+  <!-- Toast Stack -->
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
