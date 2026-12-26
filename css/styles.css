@@ -161,6 +161,11 @@ code { font-size: 0.9em; background: var(--bg-elevated); padding: 1px 5px; borde
 .btn--ghost { background: transparent; border-color: var(--border); color: var(--ink); }
 .btn--ghost:hover { background: var(--surface-hover); }
 .btn--sm { padding: 6px 11px; font-size: 0.8rem; border-radius: 8px; }
+.btn-link {
+  background: none; border: 0; padding: 0; margin: 0;
+  text-align: left; color: inherit; cursor: pointer;
+}
+.btn-link:hover { color: var(--accent); }
 
 .icon-btn {
   width: 36px; height: 36px; border-radius: 10px;
@@ -222,18 +227,30 @@ code { font-size: 0.9em; background: var(--bg-elevated); padding: 1px 5px; borde
 .section-head h3 { font-size: 1.32rem; }
 .section-meta { font-size: 0.84rem; color: var(--muted); }
 
-/* Book Covers & Spine Crease */
+/* Book Covers & Spine Crease — uncropped natural proportions */
 .book-cover {
-  position: relative; aspect-ratio: 2 / 3; border-radius: 5px 8px 8px 5px;
+  position: relative; aspect-ratio: 5 / 7; border-radius: 5px 8px 8px 5px;
   overflow: hidden; background: var(--bg-elevated);
   box-shadow: 3px 6px 14px rgba(0, 0, 0, 0.16), inset 4px 0 6px rgba(0, 0, 0, 0.12);
-  flex-shrink: 0;
+  flex-shrink: 0; align-self: flex-start;
 }
-.book-cover--xs { width: 44px; border-radius: 3px 5px 5px 3px; }
-.book-cover--sm { width: 64px; }
-.book-cover--md { width: 100%; }
-.book-cover--lg { width: 150px; }
-.book-cover-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.book-cover.has-photo {
+  aspect-ratio: auto;
+}
+.book-cover--xs { width: 48px; border-radius: 3px 5px 5px 3px; }
+.book-cover--sm { width: 76px; }
+.book-cover-stage {
+  width: 100%; height: 216px; display: flex; align-items: flex-end; justify-content: center;
+}
+.book-cover--md:not(.has-photo) {
+  width: min(100%, 154px); aspect-ratio: 5 / 7; height: auto; align-self: flex-end;
+}
+.book-cover--md.has-photo {
+  height: auto; width: auto; max-width: 100%; max-height: 216px; align-self: flex-end;
+}
+.book-cover--lg { width: 168px; }
+.book-cover-img { width: 100%; height: auto; display: block; object-fit: contain; }
+.book-cover--md .book-cover-img { width: auto; height: auto; max-width: 100%; max-height: 216px; }
 .cloth-cover-svg { width: 100%; height: 100%; display: block; }
 
 /* Card Grids */
@@ -304,7 +321,7 @@ code { font-size: 0.9em; background: var(--bg-elevated); padding: 1px 5px; borde
 }
 .tonight-count { font-size: 0.82rem; }
 .pick-card {
-  display: flex; gap: 12px; padding: 12px; border: 1px solid var(--border);
+  display: flex; align-items: flex-start; gap: 12px; padding: 12px; border: 1px solid var(--border);
   border-radius: var(--radius-sm); background: var(--bg);
 }
 .pick-card__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
@@ -431,7 +448,7 @@ code { font-size: 0.9em; background: var(--bg-elevated); padding: 1px 5px; borde
   border-radius: 10px; background: var(--bg); cursor: pointer; text-align: left;
 }
 .lookup-item:hover { border-color: var(--accent); }
-.lookup-item img { width: 42px; height: 62px; object-fit: cover; border-radius: 4px; background: var(--bg-elevated); flex-shrink: 0; }
+.lookup-item img { width: 46px; height: 64px; object-fit: contain; border-radius: 4px; background: var(--bg-elevated); flex-shrink: 0; }
 .dup-warning {
   background: var(--terra-soft); border: 1px solid var(--terra); border-radius: 9px;
   padding: 10px 14px; font-size: 0.84rem;
@@ -469,7 +486,7 @@ code { font-size: 0.9em; background: var(--bg-elevated); padding: 1px 5px; borde
   overflow-y: auto; padding: 24px; box-shadow: var(--shadow-md); position: relative;
 }
 .drawer__close { position: sticky; top: 0; float: right; z-index: 2; }
-.drawer-hero { display: flex; gap: 18px; margin-bottom: 18px; }
+.drawer-hero { display: flex; align-items: flex-start; gap: 18px; margin-bottom: 18px; }
 .drawer-meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 16px 0; font-size: 0.84rem; }
 .drawer-meta-item { background: var(--bg); border-radius: 8px; padding: 8px 10px; }
 .drawer-meta-item small { display: block; font-size: 0.7rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }

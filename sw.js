@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'bokilla-shell-v3';
+const CACHE_VERSION = 'bokilla-shell-v5';
 const RUNTIME_CACHE = 'bokilla-cdn-v1';
 
 const SHELL_FILES = [
@@ -91,23 +91,30 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Same-origin shell: serve consistently from versioned cache so HTML and JS never mismatch
+  // Same-origin shell: network-first for HTML/CSS/JS when online (fast 2s fallback to versioned cache offline)
   if (url.origin === self.location.origin) {
     event.respondWith(
-      caches.open(CACHE_VERSION).then(async (cache) => {
-        const cached = await cache.match(request);
-        if (cached) return cached;
+      (async () => {
+        const cache = await caches.open(CACHE_VERSION);
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 2000);
         try {
-          const resp = await fetch(request);
-          if (resp && resp.ok) cache.put(request, resp.clone());
-          return resp;
-        } catch {
-          if (request.mode === 'navigate') {
-            return (await cache.match('./index.html')) || Response.error();
+          const resp = await fetch(request, { signal: ctrl.signal });
+          clearTimeout(timer);
+          if (resp && resp.ok) {
+            cache.put(request, resp.clone());
+            return resp;
           }
-          return Response.error();
+        } catch {
+          clearTimeout(timer);
         }
-      })
+        return (
+          (await cache.match(request)) ||
+          (await cache.match(request, { ignoreSearch: true })) ||
+          (request.mode === 'navigate' ? await cache.match('./index.html') : null) ||
+          Response.error()
+        );
+      })()
     );
   }
 });

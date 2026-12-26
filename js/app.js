@@ -572,6 +572,7 @@ function showWheelWinner(book) {
   winEl.innerHTML = '';
   const row = document.createElement('div');
   row.style.display = 'flex';
+  row.style.alignItems = 'flex-start';
   row.style.gap = '12px';
   row.appendChild(createCoverElement(book, { size: 'sm' }));
   const info = document.createElement('div');
