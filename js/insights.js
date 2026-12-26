@@ -17,11 +17,56 @@ export function filterByScope(books, scope = 'owned_physical') {
   });
 }
 
+function isSuggestionEligible(b) {
+  if (b.isRead) return false;
+  const rs = (b.readStatus || '').toLowerCase();
+  if (rs === 'ikke lest ferdig (dnf)' || rs === 'leser nå' || rs === 'på pause') return false;
+  return (b.ownerStatus || '').toLowerCase() !== 'utlånt';
+}
+
+function hashSeed(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function seededShuffle(arr, seedStr) {
+  const copy = [...arr];
+  let s = hashSeed(seedStr) || 1;
+  for (let i = copy.length - 1; i > 0; i--) {
+    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+    const j = s % (i + 1);
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function pickDiverseBooks(pool, usedNrs, count = 4, seedStr = 'bokilla') {
+  const available = seededShuffle(
+    pool.filter((b) => !usedNrs.has(b.nr)),
+    seedStr
+  );
+  const picked = [];
+  const seenAuthors = new Set();
+  for (const b of available) {
+    const auth = (b.authorSorted || b.author || '').split(';')[0].trim().toLowerCase();
+    if (auth && seenAuthors.has(auth)) continue;
+    if (auth) seenAuthors.add(auth);
+    picked.push(b);
+    usedNrs.add(b.nr);
+    if (picked.length >= count) break;
+  }
+  return picked;
+}
+
 function getSeasonFromMonth(month) {
-  if (month === 12 || month <= 2) return { key: 'vinter', label: 'Vinter', gen: 'vinteren' };
-  if (month <= 5) return { key: 'var', label: 'Vår', gen: 'våren' };
-  if (month <= 8) return { key: 'sommer', label: 'Sommer', gen: 'sommeren' };
-  return { key: 'host', label: 'Høst', gen: 'høsten' };
+  if (month === 12 || month <= 2) return { key: 'vinter', label: 'Vinter', gen: 'vinteren', cap: 'Vinteren' };
+  if (month <= 5) return { key: 'var', label: 'Vår', gen: 'våren', cap: 'Våren' };
+  if (month <= 8) return { key: 'sommer', label: 'Sommer', gen: 'sommeren', cap: 'Sommeren' };
+  return { key: 'host', label: 'Høst', gen: 'høsten', cap: 'Høsten' };
 }
 
 function isRealAuthor(authorSorted) {
@@ -60,55 +105,77 @@ function isTranslated(book) {
  * Generates narrative Norwegian insight cards backed by real statistics,
  * each paired with 3–4 concrete unread books already on the user's shelves.
  */
-export function computeInsights(allBooks, scope = 'owned_physical') {
+export function computeInsights(allBooks, scope = 'owned_physical', todayISO = getTodayOsloISO()) {
   const scoped = filterByScope(allBooks, scope);
-  const ownedUnread = scoped.filter((b) => !b.isRead && b.ownerStatus.toLowerCase() !== 'utlånt');
+  const ownedUnread = scoped.filter(isSuggestionEligible);
   const readBooks = scoped.filter((b) => b.isRead);
   const cards = [];
+  const usedNrs = new Set();
+  const weekSeed = todayISO.slice(0, 7); // stable within month/week
+  const scopeNoun = scope === 'owned_physical' ? 'i samlingen du eier' : 'i utvalget';
 
-  // 1. Seasonal author-gender shift (n >= 3 threshold!)
-  const genderOwned = scoped.filter((b) => b.gender === 'Kvinne' || b.gender === 'Mann');
-  const ownedFemalePct = genderOwned.length
-    ? (genderOwned.filter((b) => b.gender === 'Kvinne').length * 100) / genderOwned.length
+  // 1. Seasonal author-gender shift (n >= 8, baseline = read female share, recent seasons preferred)
+  const genderRead = readBooks.filter((b) => b.gender === 'Kvinne' || b.gender === 'Mann');
+  const readFemalePct = genderRead.length
+    ? (genderRead.filter((b) => b.gender === 'Kvinne').length * 100) / genderRead.length
     : 0;
 
-  const datedGenderRead = readBooks.filter(
-    (b) => b.dateRead && (b.gender === 'Kvinne' || b.gender === 'Mann')
-  );
-  if (datedGenderRead.length >= 6) {
-    // Group by year+season
+  const datedEvents = [];
+  for (const b of genderRead) {
+    const evs = b.readEvents && b.readEvents.length ? b.readEvents : (b.dateRead ? [{ endDate: b.dateRead, precision: b.dateReadPrecision }] : []);
+    for (const ev of evs) {
+      if (ev.endDate && ev.precision !== 'year') {
+        datedEvents.push({ book: b, endDate: ev.endDate });
+      }
+    }
+  }
+  if (datedEvents.length >= 8) {
     const buckets = new Map();
-    for (const b of datedGenderRead) {
-      const y = Number(b.dateRead.slice(0, 4));
-      const m = Number(b.dateRead.slice(5, 7));
+    for (const { book: b, endDate } of datedEvents) {
+      const y = Number(endDate.slice(0, 4));
+      const m = Number(endDate.slice(5, 7));
       const s = getSeasonFromMonth(m);
-      const seasonYear = m === 12 ? y + 1 : y;
-      const key = `${seasonYear}-${s.key}`;
-      if (!buckets.has(key)) buckets.set(key, { key, label: `${s.gen} ${seasonYear}`, female: 0, total: 0 });
+      const winterStart = m === 12 ? y : y - 1;
+      const seasonSortKey = s.key === 'vinter' ? `${winterStart}-12` : `${y}-${String(m <= 5 ? 3 : m <= 8 ? 6 : 9).padStart(2, '0')}`;
+      const label = s.key === 'vinter'
+        ? `${s.cap} ${winterStart}/${String(winterStart + 1).slice(2)}`
+        : `${s.cap} ${y}`;
+      const key = `${s.key}-${s.key === 'vinter' ? winterStart : y}`;
+      if (!buckets.has(key)) buckets.set(key, { key, label, sortKey: seasonSortKey, female: 0, total: 0 });
       const entry = buckets.get(key);
       entry.total++;
       if (b.gender === 'Kvinne') entry.female++;
     }
-    const candidates = [...buckets.values()].filter((e) => e.total >= 3);
-    candidates.sort((a, b) => Math.abs((b.female * 100) / b.total - ownedFemalePct) - Math.abs((a.female * 100) / a.total - ownedFemalePct));
-    const top = candidates[0];
+    const sortedRecent = [...buckets.values()]
+      .filter((e) => e.total >= 8)
+      .sort((a, b) => b.sortKey.localeCompare(a.sortKey))
+      .slice(0, 6);
+    sortedRecent.sort((a, b) => Math.abs((b.female * 100) / b.total - readFemalePct) - Math.abs((a.female * 100) / a.total - readFemalePct));
+    const top = sortedRecent[0];
     if (top) {
       const pct = Math.round((top.female * 100) / top.total);
-      const ownedPctR = Math.round(ownedFemalePct);
-      const targetGender = pct >= ownedPctR ? 'Kvinne' : 'Mann';
-      const recs = ownedUnread
-        .filter((b) => b.gender === targetGender)
-        .sort((a, b) => (a.pages || 999) - (b.pages || 999))
-        .slice(0, 4);
+      const basePctR = Math.round(readFemalePct);
+      // Recommend under-represented gender relative to baseline (never reinforce male over-representation)
+      const genderOwned = scoped.filter((b) => b.gender === 'Kvinne' || b.gender === 'Mann');
+      const ownedFemalePct = genderOwned.length
+        ? Math.round((genderOwned.filter((b) => b.gender === 'Kvinne').length * 100) / genderOwned.length)
+        : 0;
+      const targetGender = ownedFemalePct < 45 ? 'Kvinne' : (pct >= basePctR ? 'Mann' : 'Kvinne');
+      const recs = pickDiverseBooks(
+        ownedUnread.filter((b) => b.gender === targetGender),
+        usedNrs,
+        4,
+        `${weekSeed}-gender`
+      );
       if (recs.length) {
         cards.push({
           id: 'seasonal-gender',
           badge: 'Sesongmønster',
           title:
-            targetGender === 'Kvinne'
-              ? `På ${top.label} leste du ekstra mange kvinnelige forfattere`
-              : `På ${top.label} dominerte mannlige stemmer lesningen din`,
-          body: `${pct}% av bøkene med kjent forfatterkjønn du leste på ${top.label} (${top.female} av ${top.total}) var av kvinner — mot ${ownedPctR}% i samlingen du eier.`,
+            pct >= basePctR
+              ? `${top.label} leste du ekstra mange kvinnelige forfattere`
+              : `${top.label} dominerte mannlige stemmer lesningen din`,
+          body: `${pct}% av bøkene med kjent kjønn du leste ${top.label.toLowerCase()} (${top.female} av ${top.total}) var av kvinner — mot ${basePctR}% i lesehistorikken din (${ownedFemalePct}% ${scopeNoun}).`,
           metric: `${pct}%`,
           metricLabel: 'andel kvinner',
           recommendations: recs,
@@ -122,30 +189,43 @@ export function computeInsights(allBooks, scope = 'owned_physical') {
   for (const b of scoped) {
     if (!isRealAuthor(b.authorSorted)) continue;
     if (!authorStats.has(b.authorSorted)) {
-      authorStats.set(b.authorSorted, { author: b.authorSorted, read: [], unread: [], bestRating: 0 });
+      authorStats.set(b.authorSorted, { author: b.authorSorted, read: [], unread: [], bestRating: 0, hasRating: false });
     }
     const entry = authorStats.get(b.authorSorted);
     if (b.isRead) {
       entry.read.push(b);
-      if (b.rating && b.rating > entry.bestRating) entry.bestRating = b.rating;
-    } else if (b.ownerStatus.toLowerCase() !== 'utlånt') {
+      if (b.rating !== null && b.rating > 0) {
+        entry.hasRating = true;
+        if (b.rating > entry.bestRating) entry.bestRating = b.rating;
+      }
+    } else if (isSuggestionEligible(b)) {
       entry.unread.push(b);
     }
   }
-  const waitingAuthors = [...authorStats.values()]
-    .filter((a) => a.read.length >= 1 && a.unread.length >= 1)
+  const allReadWaiting = [...authorStats.values()].filter((a) => a.read.length >= 1 && a.unread.length >= 1);
+  const likedAuthors = allReadWaiting
+    .filter((a) => (!a.hasRating || a.bestRating > 2.5) && (a.bestRating >= 4 || a.read.length >= 2))
     .sort((a, b) => (b.bestRating - a.bestRating) || (b.unread.length - a.unread.length));
 
-  if (waitingAuthors.length >= 3) {
-    const totalWaitingBooks = waitingAuthors.reduce((s, a) => s + a.unread.length, 0);
-    const topNames = waitingAuthors.slice(0, 3).map((a) => a.author.split(',')[0]).join(', ');
-    const recs = waitingAuthors.slice(0, 4).map((a) => a.unread[0]);
+  const authorPool = likedAuthors.length >= 3 ? likedAuthors : allReadWaiting.filter((a) => !a.hasRating || a.bestRating > 2.5);
+  const isRatedMode = likedAuthors.length >= 3;
+  if (authorPool.length >= 3) {
+    const totalWaitingBooks = authorPool.reduce((s, a) => s + a.unread.length, 0);
+    const topNames = authorPool.slice(0, 3).map((a) => a.author.split(',')[0]).join(', ');
+    const recs = pickDiverseBooks(
+      authorPool.flatMap((a) => a.unread),
+      usedNrs,
+      4,
+      `${weekSeed}-authors`
+    );
     cards.push({
       id: 'liked-authors-waiting',
-      badge: 'Skjulte favoritter',
-      title: `${waitingAuthors.length} forfattere du liker venter fortsatt i hylla`,
-      body: `Du har allerede ${totalWaitingBooks} uleste bøker fra forfattere du har lest (bl.a. ${topNames}). Perfekt for et trygt gjenbesøk.`,
-      metric: `${waitingAuthors.length}`,
+      badge: isRatedMode ? 'Skjulte favoritter' : 'Kjente stemmer',
+      title: isRatedMode
+        ? `${authorPool.length} forfattere du liker venter fortsatt i hylla`
+        : `${authorPool.length} forfattere du har lest venter fortsatt i hylla`,
+      body: `Du har allerede ${totalWaitingBooks} uleste bøker fra disse forfatterne (bl.a. ${topNames}). Perfekt for et trygt gjenbesøk.`,
+      metric: `${authorPool.length}`,
       metricLabel: 'forfattere med ulest',
       recommendations: recs,
     });
@@ -156,16 +236,19 @@ export function computeInsights(allBooks, scope = 'owned_physical') {
   const untouched = shelfStats.filter((s) => s.read === 0 && s.total >= 3);
   if (untouched.length >= 1) {
     const biggest = untouched[0];
-    const recs = biggest.unreadBooks.slice(0, 4);
-    cards.push({
-      id: 'sleeping-shelves',
-      badge: 'Uutforsket rom',
-      title: `${untouched.length} hele ${untouched.length === 1 ? 'hylle er' : 'hyller er'} fortsatt helt urørte`,
-      body: `«${biggest.shelf}» har ${biggest.total} bøker og 0% lest. Å plukke bare én herfra låser opp en helt ny del av biblioteket ditt.`,
-      metric: `${untouched.length}`,
-      metricLabel: 'urørte hyller',
-      recommendations: recs,
-    });
+    const eligible = biggest.unreadBooks.filter(isSuggestionEligible);
+    const recs = pickDiverseBooks(eligible, usedNrs, 4, `${weekSeed}-shelf`);
+    if (recs.length) {
+      cards.push({
+        id: 'sleeping-shelves',
+        badge: 'Uutforsket rom',
+        title: `${untouched.length} ${untouched.length === 1 ? 'hylle er' : 'hyller er'} fortsatt helt urørt${untouched.length === 1 ? '' : 'e'}`,
+        body: `«${biggest.shelf}» har ${biggest.total} bøker og 0% lest. Å plukke bare én herfra låser opp en helt ny del av biblioteket ditt.`,
+        metric: `${untouched.length}`,
+        metricLabel: 'urørte hyller',
+        recommendations: recs,
+      });
+    }
   }
 
   // 4. Country blind spots (owned >= 5, read === 0 or very low)
@@ -176,38 +259,45 @@ export function computeInsights(allBooks, scope = 'owned_physical') {
     const e = countryStats.get(b.country);
     e.total++;
     if (b.isRead) e.read++;
-    else e.unread.push(b);
+    else if (isSuggestionEligible(b)) e.unread.push(b);
   }
   const blindSpots = [...countryStats.values()]
     .filter((c) => c.total >= 5 && c.read / c.total < 0.12 && c.unread.length >= 3)
     .sort((a, b) => (a.read - b.read) || (b.total - a.total));
   if (blindSpots.length) {
     const bs = blindSpots[0];
-    cards.push({
-      id: 'country-blindspot',
-      badge: 'Blindspor på kartet',
-      title: `${bs.country} står sterkt i hylla, men leses sjelden`,
-      body: `Du eier ${bs.total} bøker av forfattere fra ${bs.country}, men har bare lest ${bs.read} av dem. Kanskje en av disse bør på lesebordet?`,
-      metric: `${bs.read}/${bs.total}`,
-      metricLabel: bs.country,
-      recommendations: bs.unread.slice(0, 4),
-    });
+    const readPhrase = bs.read === 0 ? 'men har ikke lest noen av dem' : `men har bare lest ${bs.read} av dem`;
+    const recs = pickDiverseBooks(bs.unread, usedNrs, 4, `${weekSeed}-country`);
+    if (recs.length) {
+      cards.push({
+        id: 'country-blindspot',
+        badge: 'Blindspor på kartet',
+        title: `${bs.country} står sterkt i hylla, men leses sjelden`,
+        body: `Du har ${bs.total} bøker av forfattere fra ${bs.country} ${scopeNoun}, ${readPhrase}. Kanskje en av disse bør på lesebordet?`,
+        metric: `${bs.read}/${bs.total}`,
+        metricLabel: bs.country,
+        recommendations: recs,
+      });
+    }
   }
 
-  // 5. Translation bridge insight (n >= 3)
+  // 5. Translation bridge insight (literary genres prioritized)
   const translatedOwned = scoped.filter(isTranslated);
   const translatedRead = readBooks.filter(isTranslated);
   if (translatedOwned.length >= 10 && readBooks.length >= 3) {
     const owPct = Math.round((translatedOwned.length * 100) / Math.max(scoped.length, 1));
     const rdPct = Math.round((translatedRead.length * 100) / Math.max(readBooks.length, 1));
-    const nonEngTrans = ownedUnread.filter((b) => isTranslated(b) && !/engelsk/i.test(b.originalLanguage));
-    const recs = (nonEngTrans.length >= 3 ? nonEngTrans : ownedUnread.filter(isTranslated)).slice(0, 4);
+    const literaryRe = /^(roman|noveller|lyrikk|dramatikk)/i;
+    const nonEngLit = ownedUnread.filter((b) => isTranslated(b) && !/engelsk/i.test(b.originalLanguage) && literaryRe.test(b.genre || ''));
+    const nonEngAll = ownedUnread.filter((b) => isTranslated(b) && !/engelsk/i.test(b.originalLanguage));
+    const transPool = nonEngLit.length >= 3 ? nonEngLit : (nonEngAll.length >= 3 ? nonEngAll : ownedUnread.filter(isTranslated));
+    const recs = pickDiverseBooks(transPool, usedNrs, 4, `${weekSeed}-trans`);
     if (recs.length) {
       cards.push({
         id: 'translation-bridge',
         badge: 'Oversettelsesbroen',
         title: `${rdPct}% av det du leser er oversatt litteratur`,
-        body: `Av bøkene du eier er ${owPct}% oversatt fra et annet originalspråk til utgaven du har i hylla. Her er noen uleste oversettelser som venter.`,
+        body: `${owPct}% av bøkene ${scopeNoun} er oversatt fra et annet originalspråk. Her er noen uleste oversettelser som venter.`,
         metric: `${rdPct}%`,
         metricLabel: 'oversatt (lest)',
         recommendations: recs,
@@ -215,20 +305,98 @@ export function computeInsights(allBooks, scope = 'owned_physical') {
     }
   }
 
-  // 6. Reading pace & short weekend gems (n >= 3 durations)
+  // 6. Reading pace & short weekend gems (exact median)
   const withDuration = readBooks.filter((b) => b.readingPeriodDays && b.readingPeriodDays > 0 && b.readingPeriodDays < 180);
   const shortUnread = ownedUnread.filter((b) => b.pages && b.pages >= 60 && b.pages <= 220);
   if (withDuration.length >= 3 && shortUnread.length >= 3) {
     const sorted = [...withDuration].sort((a, b) => a.readingPeriodDays - b.readingPeriodDays);
-    const medianDays = sorted[Math.floor(sorted.length / 2)].readingPeriodDays;
+    const mid = Math.floor(sorted.length / 2);
+    const medianDays = sorted.length % 2 === 1
+      ? sorted[mid].readingPeriodDays
+      : Math.round((sorted[mid - 1].readingPeriodDays + sorted[mid].readingPeriodDays) / 2);
+    const recs = pickDiverseBooks(shortUnread, usedNrs, 4, `${weekSeed}-pace`);
+    if (recs.length) {
+      cards.push({
+        id: 'reading-pace',
+        badge: 'Leserytme & lengde',
+        title: `Median lesetid per bok er ${medianDays} ${medianDays === 1 ? 'dag' : 'dager'}`,
+        body: `Basert på ${withDuration.length} registrerte leseperioder. Vil du ha en rask seier i helgen? Du har ${shortUnread.length} uleste bøker (60–220 s.) med kjent sidetall.`,
+        metric: `${medianDays} d`,
+        metricLabel: 'median lesetid',
+        recommendations: recs,
+      });
+    }
+  }
+
+  // 7. Paused books ("Plukk opp igjen")
+  const pausedBooks = scoped.filter((b) => !b.isRead && (b.readStatus || '').toLowerCase() === 'på pause');
+  if (pausedBooks.length) {
     cards.push({
-      id: 'reading-pace',
-      badge: 'Leserytme & lengde',
-      title: `Median lesetid per bok er ${medianDays} ${medianDays === 1 ? 'dag' : 'dager'}`,
-      body: `Basert på ${withDuration.length} registrerte leseperioder. Vil du ha en rask seier i helgen? Du har ${shortUnread.length} uleste bøker under 220 sider.`,
-      metric: `${medianDays} d`,
-      metricLabel: 'median lesetid',
-      recommendations: shortUnread.sort((a, b) => (a.pages || 999) - (b.pages || 999)).slice(0, 4),
+      id: 'paused-pickup',
+      badge: 'På pause',
+      title: `${pausedBooks.length} ${pausedBooks.length === 1 ? 'bok venter' : 'bøker venter'} på å bli plukket opp igjen`,
+      body: 'Du har satt lesing på pause. Kanskje tiden er inne for å fullføre eller avslutte dem?',
+      metric: `${pausedBooks.length}`,
+      metricLabel: 'på pause',
+      recommendations: pausedBooks.slice(0, 4),
+    });
+  }
+
+  // 8. Del 6: 5★-DNA-matcher (profile 5★ books & score unread)
+  const fiveStar = readBooks.filter((b) => b.rating === 5);
+  if (fiveStar.length >= 3 && ownedUnread.length >= 4) {
+    const genreW = new Map();
+    const langW = new Map();
+    const subW = new Map();
+    for (const b of fiveStar) {
+      if (b.genre) genreW.set(b.genre, (genreW.get(b.genre) || 0) + 1);
+      if (b.originalLanguage) langW.set(b.originalLanguage, (langW.get(b.originalLanguage) || 0) + 1);
+      for (const t of String(b.subtheme || '').split(/[/,;]+/).map((s) => s.trim().toLowerCase()).filter((s) => s.length >= 3)) {
+        subW.set(t, (subW.get(t) || 0) + 1);
+      }
+    }
+    const dnaScored = ownedUnread
+      .filter((b) => !usedNrs.has(b.nr))
+      .map((b) => {
+        let sc = (genreW.get(b.genre) || 0) * 2 + (langW.get(b.originalLanguage) || 0) * 1.5;
+        for (const t of String(b.subtheme || '').split(/[/,;]+/).map((s) => s.trim().toLowerCase())) {
+          if (subW.has(t)) sc += subW.get(t) * 2;
+        }
+        return { book: b, sc };
+      })
+      .filter((x) => x.sc > 0)
+      .sort((a, b) => b.sc - a.sc);
+    const recs = pickDiverseBooks(dnaScored.slice(0, 24).map((x) => x.book), usedNrs, 4, `${weekSeed}-dna`);
+    if (recs.length) {
+      cards.push({
+        id: 'five-star-dna',
+        badge: '5★-DNA',
+        title: 'Bøker i hylla som ligner mest på dine 5★-favoritter',
+        body: `Matchet mot sjanger, originalspråk og undertema i de ${fiveStar.length} bøkene du ga 5 stjerner.`,
+        metric: `${fiveStar.length}★`,
+        metricLabel: 'DNA-profil',
+        recommendations: recs,
+      });
+    }
+  }
+
+  // 9. Del 6: TBR-rullebane (motivational runway)
+  const datedThisOrLastYear = readBooks.filter((b) => b.dateRead && Number(b.dateRead.slice(0, 4)) >= Number(todayISO.slice(0, 4)) - 1);
+  const annualPace = Math.max(6, Math.round(datedThisOrLastYear.length / 2));
+  if (ownedUnread.length >= 10) {
+    const yearsLeft = (ownedUnread.length / annualPace).toFixed(1).replace('.', ',');
+    const biggestUnreadShelf = [...shelfStats].sort((a, b) => b.unread - a.unread)[0];
+    const shelfMonths = biggestUnreadShelf ? Math.max(1, Math.round((biggestUnreadShelf.unread / annualPace) * 12)) : 0;
+    cards.push({
+      id: 'tbr-runway',
+      badge: 'TBR-rullebane',
+      title: `Du har lesestoff for ca. ${yearsLeft} år i eget bibliotek`,
+      body: biggestUnreadShelf
+        ? `Med ~${annualPace} bøker i året tar det rundt ${shelfMonths} måneder bare å lese gjennom «${biggestUnreadShelf.shelf}» (${biggestUnreadShelf.unread} uleste).`
+        : `${ownedUnread.length} uleste bøker venter ${scopeNoun}.`,
+      metric: `${yearsLeft} år`,
+      metricLabel: 'lesereserve',
+      recommendations: biggestUnreadShelf ? pickDiverseBooks(biggestUnreadShelf.unreadBooks.filter(isSuggestionEligible), usedNrs, 4, `${weekSeed}-tbr`) : [],
     });
   }
 
@@ -236,14 +404,42 @@ export function computeInsights(allBooks, scope = 'owned_physical') {
 }
 
 /**
+ * Top authors by owned books (read vs. unread) for Insights (P2 #3).
+ */
+export function getTopAuthorsStats(allBooks, scope = 'owned_physical', limit = 10) {
+  const scoped = filterByScope(allBooks, scope);
+  const map = new Map();
+  for (const b of scoped) {
+    if (!isRealAuthor(b.authorSorted)) continue;
+    if (!map.has(b.authorSorted)) map.set(b.authorSorted, { author: b.authorSorted, total: 0, read: 0, unread: 0 });
+    const e = map.get(b.authorSorted);
+    e.total++;
+    if (b.isRead) e.read++;
+    else e.unread++;
+  }
+  return [...map.values()]
+    .filter((a) => a.total >= 2)
+    .sort((a, b) => (b.total - a.total) || (b.unread - a.unread))
+    .slice(0, limit);
+}
+
+/**
  * Computes annual goal, own-shelf %, 17-shelf map, and non-self-invalidating 3×3 Hylle-bingo.
  */
-export function computeExpedition(allBooks, annualGoal = 35) {
-  const currentYear = Number(getTodayOsloISO().slice(0, 4));
+export function computeExpedition(allBooks, annualGoal = 35, todayISO = getTodayOsloISO()) {
+  const currentYear = Number(todayISO.slice(0, 4));
   const physicalOwned = filterByScope(allBooks, 'owned_physical');
   const activeAll = filterByScope(allBooks, 'all');
 
-  const readThisYear = activeAll.filter((b) => b.isRead && b.dateRead && b.dateRead.startsWith(String(currentYear)));
+  const hasReadInYear = (b, yr) => {
+    if (!b.isRead) return false;
+    if (b.readEvents && b.readEvents.length) {
+      return b.readEvents.some((ev) => ev.endDate && ev.endDate.startsWith(String(yr)));
+    }
+    return Boolean(b.dateRead && b.dateRead.startsWith(String(yr)));
+  };
+
+  const readThisYear = activeAll.filter((b) => hasReadInYear(b, currentYear));
   const readThisYearOwnShelf = readThisYear.filter(
     (b) => ['egen', 'utlånt'].includes((b.ownerStatus || '').toLowerCase()) && b.isPhysicalFormat
   );
@@ -259,9 +455,19 @@ export function computeExpedition(allBooks, annualGoal = 35) {
   const earliestCountryRead = new Map();
   const fiveStarAuthorsBefore = new Map(); // authorSorted -> Set<nr>
 
+  for (const b of activeAll) {
+    if (!b.isRead) continue;
+    if (b.rating === 5 && isRealAuthor(b.authorSorted)) {
+      if (!fiveStarAuthorsBefore.has(b.authorSorted)) fiveStarAuthorsBefore.set(b.authorSorted, new Set());
+      fiveStarAuthorsBefore.get(b.authorSorted).add(b.nr);
+    }
+  }
+
   for (const b of physicalOwned) {
     if (!b.isRead) continue;
-    const yr = b.dateRead ? Number(b.dateRead.slice(0, 4)) : 0; // 0 = read previously (date unknown)
+    const yr = b.readEvents?.length
+      ? Number(b.readEvents[0].endDate.slice(0, 4))
+      : (b.dateRead ? Number(b.dateRead.slice(0, 4)) : 0);
     const shelf = b.shelf || 'Uten hylle';
     if (!earliestShelfRead.has(shelf) || yr < earliestShelfRead.get(shelf)) {
       earliestShelfRead.set(shelf, yr);
@@ -270,10 +476,6 @@ export function computeExpedition(allBooks, annualGoal = 35) {
       if (!earliestCountryRead.has(b.country) || yr < earliestCountryRead.get(b.country)) {
         earliestCountryRead.set(b.country, yr);
       }
-    }
-    if (b.rating === 5 && isRealAuthor(b.authorSorted)) {
-      if (!fiveStarAuthorsBefore.has(b.authorSorted)) fiveStarAuthorsBefore.set(b.authorSorted, new Set());
-      fiveStarAuthorsBefore.get(b.authorSorted).add(b.nr);
     }
   }
 
@@ -364,17 +566,19 @@ export function pickTonightBooks(books, filters = {}, count = 3) {
   const shelfStats = getShelfStats(owned);
   const untouchedSet = new Set(shelfStats.filter((s) => s.read === 0).map((s) => s.shelf));
 
-  let pool = owned.filter((b) => !b.isRead && b.ownerStatus.toLowerCase() !== 'utlånt' && !b.onReadingTable);
+  let pool = owned.filter((b) => isSuggestionEligible(b) && !b.onReadingTable);
 
-  if (filters.maxPages) pool = pool.filter((b) => b.pages && b.pages <= filters.maxPages);
+  if (filters.maxPages) {
+    pool = pool.filter((b) => (b.pages && b.pages <= filters.maxPages) || (filters.includeUnknownPages && !b.pages));
+  }
   if (filters.gender) pool = pool.filter((b) => b.gender === filters.gender);
   if (filters.translatedOnly) pool = pool.filter(isTranslated);
   if (filters.untouchedShelfOnly) pool = pool.filter((b) => untouchedSet.has(b.shelf));
   if (filters.mood) pool = pool.filter((b) => b.moods.includes(filters.mood.toLowerCase()));
   if (filters.tempo) pool = pool.filter((b) => b.tempo === filters.tempo.toLowerCase());
   if (filters.genre) pool = pool.filter((b) => b.genre.toLowerCase() === filters.genre.toLowerCase());
+  if (filters.excludeNrs instanceof Set) pool = pool.filter((b) => !filters.excludeNrs.has(b.nr));
 
-  // Shuffle deterministically-random for surprise discovery
   const copy = [...pool];
   for (let i = copy.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -391,12 +595,14 @@ export function getCleanupItems(books) {
   const items = [];
   for (const b of books) {
     const lowOwner = (b.ownerStatus || '').toLowerCase();
+    if (lowOwner === 'returnert / fjernet') continue;
     const lowTitle = (b.originalTitle || '').toLowerCase();
     const lowAuthor = (b.author || '').toLowerCase();
     const reasons = [];
     if (dupSet.has(b.nr)) reasons.push('duplicate-nr');
     if (lowOwner === 'bibliotekeksemplar (sjekk)') reasons.push('library-check');
     if (!lowOwner || !isValidOwnerStatus(b.ownerStatus)) reasons.push('owner-status');
+    if (b.isbn && !b.isbnValid) reasons.push('invalid-isbn');
     if (!lowTitle || lowTitle === 'ukjent' || lowTitle.startsWith('[') || lowAuthor === 'ukjent' || b.authorSorted === '[Ukjent – sjekk hylle]') {
       reasons.push('incomplete');
     }

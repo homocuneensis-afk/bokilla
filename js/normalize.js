@@ -88,13 +88,58 @@ export function parseSheetNumber(val) {
   if (typeof val === 'number') {
     return Number.isFinite(val) ? val : null;
   }
-  const s = cleanStr(val);
+  let s = cleanStr(val);
   if (!s) return null;
+  // Strip spaces/NBSP between digit groups (Norwegian thousands separator: "1 024")
+  s = s.replace(/(\d)[\s\u00A0]+(?=\d{3}\b)/g, '$1');
+  // Treat dot-grouped thousands ("1.024", "12.345") as integer when no comma decimal is present
+  if (/^-?\d{1,3}(?:\.\d{3})+$/.test(s)) {
+    s = s.replace(/\./g, '');
+  }
   // Extract first number allowing Norwegian comma decimals
   const m = s.match(/-?\d+(?:[.,]\d+)?/);
   if (!m) return null;
   const n = Number(m[0].replace(',', '.'));
   return Number.isFinite(n) ? n : null;
+}
+
+export function normalizeIsbn(raw) {
+  let s = cleanStr(raw).replace(/[^0-9Xx]/g, '').toUpperCase();
+  if (!s) return '';
+  if (/^\d{9}$/.test(s)) {
+    s = s.padStart(10, '0');
+  }
+  return s;
+}
+
+export function isValidIsbn(raw) {
+  const s = normalizeIsbn(raw);
+  if (/^\d{9}[\dX]$/.test(s)) {
+    let sum = 0;
+    for (let i = 0; i < 9; i++) sum += (10 - i) * Number(s[i]);
+    sum += s[9] === 'X' ? 10 : Number(s[9]);
+    return sum % 11 === 0;
+  }
+  if (/^(978|979)\d{10}$/.test(s)) {
+    let sum = 0;
+    for (let i = 0; i < 12; i++) sum += (i % 2 === 0 ? 1 : 3) * Number(s[i]);
+    const check = (10 - (sum % 10)) % 10;
+    return check === Number(s[12]);
+  }
+  return false;
+}
+
+export function isbnTo13(raw) {
+  const s = normalizeIsbn(raw);
+  if (/^(978|979)\d{10}$/.test(s)) return s;
+  if (/^\d{9}[\dX]$/.test(s)) {
+    const core = '978' + s.slice(0, 9);
+    let sum = 0;
+    for (let i = 0; i < 12; i++) sum += (i % 2 === 0 ? 1 : 3) * Number(core[i]);
+    const check = (10 - (sum % 10)) % 10;
+    return core + String(check);
+  }
+  return s;
 }
 
 export function parseSheetYear(val) {
@@ -108,24 +153,32 @@ export function parseSheetYear(val) {
   return m ? Number(m[1]) : null;
 }
 
-export function parseSheetDate(val) {
-  if (val === null || val === undefined || val === '') return null;
+export function parseSheetDateWithPrecision(val) {
+  if (val === null || val === undefined || val === '') return { date: null, precision: null };
   if (val instanceof Date && !Number.isNaN(val.getTime())) {
-    return getTodayOsloISO(val);
+    return { date: getTodayOsloISO(val), precision: 'day' };
   }
   const s = cleanStr(val);
-  if (!s) return null;
+  if (!s) return { date: null, precision: null };
 
-  // ISO date or ISO timestamp
+  // ISO timestamp with Z or explicit timezone offset -> convert to Europe/Oslo calendar date
+  if (/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    const dt = new Date(s);
+    if (!Number.isNaN(dt.getTime())) {
+      return { date: getTodayOsloISO(dt), precision: 'day' };
+    }
+  }
+
+  // ISO date or local ISO timestamp
   const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s].*)?$/);
   if (iso) {
     const y = Number(iso[1]);
     const mo = Number(iso[2]);
     const d = Number(iso[3]);
     if (isValidYMD(y, mo, d)) {
-      return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      return { date: `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`, precision: 'day' };
     }
-    return null;
+    return { date: null, precision: null };
   }
 
   // Norwegian DD.MM.YYYY or DD/MM/YYYY
@@ -135,18 +188,22 @@ export function parseSheetDate(val) {
     const mo = Number(no[2]);
     const y = Number(no[3]);
     if (isValidYMD(y, mo, d)) {
-      return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      return { date: `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`, precision: 'day' };
     }
-    return null;
+    return { date: null, precision: null };
   }
 
   // Year-only fallback
   const yr = s.match(/^(\d{4})$/);
   if (yr) {
     const y = Number(yr[1]);
-    if (y >= 1900 && y <= 2100) return `${y}-01-01`;
+    if (y >= 1900 && y <= 2100) return { date: `${y}-01-01`, precision: 'year' };
   }
-  return null;
+  return { date: null, precision: null };
+}
+
+export function parseSheetDate(val) {
+  return parseSheetDateWithPrecision(val).date;
 }
 
 function isValidYMD(y, m, d) {
@@ -156,19 +213,44 @@ function isValidYMD(y, m, d) {
 }
 
 /**
+ * Parses all reading periods from Leseperiode: ... (supports both multi-line and comma-separated pairs).
+ * Returns array sorted ascending by endDate.
+ */
+export function extractReadingEvents(leseNotat) {
+  const s = cleanStr(leseNotat);
+  if (!s) return [];
+  const events = [];
+  const seen = new Set();
+  for (const line of s.split(/\r?\n/)) {
+    if (!/Leseperiode:/i.test(line)) continue;
+    for (const m of line.matchAll(/(\d{4}-\d{2}-\d{2})\s*[-–]\s*(\d{4}-\d{2}-\d{2})/g)) {
+      const startDate = m[1];
+      const endDate = m[2];
+      const d1 = Date.parse(`${startDate}T00:00:00Z`);
+      const d2 = Date.parse(`${endDate}T00:00:00Z`);
+      if (Number.isNaN(d1) || Number.isNaN(d2) || d2 < d1) continue;
+      const key = `${startDate}|${endDate}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      events.push({
+        startDate,
+        endDate,
+        days: Math.round((d2 - d1) / 86400000) + 1,
+      });
+    }
+  }
+  events.sort((a, b) => a.endDate.localeCompare(b.endDate) || a.startDate.localeCompare(b.startDate));
+  return events;
+}
+
+/**
  * Extracts reading duration in days from Leseperiode: YYYY-MM-DD-YYYY-MM-DD.
- * Uses the latest valid Leseperiode entry if multiple re-reads exist.
+ * Uses the latest valid Leseperiode entry by endDate if multiple re-reads exist.
  */
 export function extractReadingPeriodDays(leseNotat) {
-  const s = cleanStr(leseNotat);
-  if (!s) return null;
-  const matches = [...s.matchAll(/Leseperiode:\s*(\d{4}-\d{2}-\d{2})\s*[-–]\s*(\d{4}-\d{2}-\d{2})/gi)];
-  if (!matches.length) return null;
-  const last = matches[matches.length - 1];
-  const d1 = Date.parse(`${last[1]}T00:00:00Z`);
-  const d2 = Date.parse(`${last[2]}T00:00:00Z`);
-  if (Number.isNaN(d1) || Number.isNaN(d2) || d2 < d1) return null;
-  return Math.round((d2 - d1) / 86400000) + 1;
+  const events = extractReadingEvents(leseNotat);
+  if (!events.length) return null;
+  return events[events.length - 1].days;
 }
 
 /**
@@ -277,7 +359,14 @@ export function normalizeBook(raw, fallbackIdx = 0) {
   const readCount = readCountRaw !== null && readCountRaw >= 0 ? Math.round(readCountRaw) : (isRead ? 1 : null);
   const coverUrlRaw = cleanStr(readVal(FIELD_TO_HEADER.coverUrl));
   const coverUrl = /^https:\/\//i.test(coverUrlRaw) ? coverUrlRaw : '';
-  const isbn = cleanStr(readVal(FIELD_TO_HEADER.isbn)).replace(/[^0-9Xx]/g, '').toUpperCase();
+  const isbn = normalizeIsbn(readVal(FIELD_TO_HEADER.isbn));
+  const isbnValid = isbn ? isValidIsbn(isbn) : true;
+  const { date: dateRead, precision: dateReadPrecision } = parseSheetDateWithPrecision(readVal(FIELD_TO_HEADER.dateRead));
+  const readingEvents = extractReadingEvents(readingNote);
+  const readingPeriodDays = readingEvents.length ? readingEvents[readingEvents.length - 1].days : null;
+  const readEvents = readingEvents.length
+    ? readingEvents.map((ev) => ({ ...ev, precision: 'day' }))
+    : (isRead && dateRead ? [{ startDate: null, endDate: dateRead, days: null, precision: dateReadPrecision }] : []);
 
   return {
     nr,
@@ -295,14 +384,18 @@ export function normalizeBook(raw, fallbackIdx = 0) {
     readStatus,
     notes: cleanStr(readVal(FIELD_TO_HEADER.notes)),
     infoStatus: cleanStr(readVal(FIELD_TO_HEADER.infoStatus)),
-    dateRead: parseSheetDate(readVal(FIELD_TO_HEADER.dateRead)),
+    dateRead,
+    dateReadPrecision,
     readCount,
     readingNote,
-    readingPeriodDays: extractReadingPeriodDays(readingNote),
+    readingPeriodDays,
+    readingEvents,
+    readEvents,
     format,
     isPhysicalFormat,
     rating,
     isbn,
+    isbnValid,
     tagsRaw,
     moods,
     tempo,

@@ -39,25 +39,30 @@ function escapeXml(str) {
 }
 
 function wrapLines(text, maxChars = 15, maxLines = 4) {
-  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
-  if (!words.length) return ['Ukjent'];
+  const raw = String(text || '').trim();
+  if (!raw) return ['Ukjent'];
+  // Handle space-less CJK or very long single-token titles by chunking
+  const words = raw.includes(' ')
+    ? raw.split(/\s+/).filter(Boolean)
+    : raw.match(new RegExp(`.{1,${maxChars}}`, 'g')) || [raw];
   const lines = [];
   let cur = '';
-  for (const w of words) {
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
     const candidate = cur ? `${cur} ${w}` : w;
     if (candidate.length <= maxChars) {
       cur = candidate;
     } else {
       if (cur) lines.push(cur);
+      if (lines.length === maxLines - 1) {
+        const rest = words.slice(i).join(' ');
+        cur = rest.length > maxChars ? `${rest.slice(0, maxChars - 1)}…` : rest;
+        break;
+      }
       cur = w.length > maxChars ? `${w.slice(0, maxChars - 1)}…` : w;
-      if (lines.length === maxLines - 1) break;
     }
   }
   if (cur && lines.length < maxLines) lines.push(cur);
-  if (lines.length === maxLines && words.join(' ').length > lines.join(' ').length + 2) {
-    const last = lines[maxLines - 1];
-    lines[maxLines - 1] = last.endsWith('…') ? last : `${last.slice(0, maxChars - 1)}…`;
-  }
   return lines;
 }
 

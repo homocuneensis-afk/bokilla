@@ -153,13 +153,28 @@ function getHeaderMap_(sheet) {
   return { headers, map };
 }
 
-function formatCellValue_(header, val) {
+function getSpreadsheetTimeZone_() {
+  try {
+    return SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone() || TIMEZONE;
+  } catch (e) {
+    return TIMEZONE;
+  }
+}
+
+function parsePositiveNr_(val) {
+  if (val === '' || val === null || val === undefined) return 0;
+  const n = Math.trunc(Number(val));
+  return !isNaN(n) && n > 0 ? n : 0;
+}
+
+function formatCellValue_(header, val, tz) {
   if (val === null || val === undefined || val === '') return '';
+  const zone = tz || TIMEZONE;
   if (val instanceof Date && !isNaN(val.getTime())) {
     if (DATE_HEADERS.has(header)) {
-      return Utilities.formatDate(val, TIMEZONE, 'yyyy-MM-dd');
+      return Utilities.formatDate(val, zone, 'yyyy-MM-dd');
     }
-    return Utilities.formatDate(val, TIMEZONE, 'yyyy-MM-dd');
+    return Utilities.formatDate(val, zone, 'yyyy-MM-dd');
   }
   if (header === HEADER_READ_CHECK) {
     if (typeof val === 'boolean') return val;
@@ -189,7 +204,7 @@ function sanitizeForSheet_(header, val) {
       const parts = s.split('-').map(Number);
       return new Date(parts[0], parts[1] - 1, parts[2], 12, 0, 0);
     }
-    return s;
+    return '';
   }
   const str = String(val);
   // Prevent formula injection
@@ -199,19 +214,22 @@ function sanitizeForSheet_(header, val) {
   return str;
 }
 
-function rowToObject_(headers, rowValues, sheetRowIndex) {
+function needsTextFormat_(header, val) {
+  if (header === HEADER_ISBN) return true;
+  if (header === HEADER_READ_CHECK || NUMERIC_HEADERS.has(header) || DATE_HEADERS.has(header)) return false;
+  const s = String(val || '').trim();
+  if (!s) return false;
+  return /^0\d+/.test(s) || /^[\d\s.,:\/+\-]+$/.test(s);
+}
+
+function rowToObject_(headers, rowValues, sheetRowIndex, tz) {
   const obj = {};
   headers.forEach((h, idx) => {
     if (!h) return;
-    obj[h] = formatCellValue_(h, rowValues[idx]);
+    obj[h] = formatCellValue_(h, rowValues[idx], tz);
   });
-  const nrVal = obj[HEADER_NR];
-  const hasNr = nrVal !== '' && nrVal !== null && nrVal !== undefined && !isNaN(Number(nrVal));
-  if (!hasNr) {
-    obj[HEADER_NR] = -sheetRowIndex;
-  } else {
-    obj[HEADER_NR] = Number(nrVal);
-  }
+  const nr = parsePositiveNr_(obj[HEADER_NR]);
+  obj[HEADER_NR] = nr > 0 ? nr : -sheetRowIndex;
   return obj;
 }
 
@@ -226,27 +244,36 @@ function findMaxNr_(sheet, nrCol, lastRow) {
   const vals = sheet.getRange(2, nrCol, lastRow - 1, 1).getValues();
   let maxNr = 0;
   for (let i = 0; i < vals.length; i++) {
-    const n = Number(vals[i][0]);
-    if (!isNaN(n) && n > maxNr) maxNr = Math.floor(n);
+    const n = parsePositiveNr_(vals[i][0]);
+    if (n > maxNr) maxNr = n;
   }
   return maxNr;
 }
 
-function findLastDataRow_(sheet, map) {
+function findLastDataRow_(sheet, map, headerCount) {
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return 1;
-  const checkCols = [map[HEADER_NR], map[HEADER_ORIG_TITLE], map[HEADER_ED_TITLE]].filter(Boolean);
-  let maxData = 1;
-  checkCols.forEach(col => {
-    const vals = sheet.getRange(2, col, lastRow - 1, 1).getValues();
-    for (let i = vals.length - 1; i >= 0; i--) {
-      if (String(vals[i][0] || '').trim() !== '') {
-        if (i + 2 > maxData) maxData = i + 2;
-        break;
+  const totalCols = headerCount || sheet.getLastColumn();
+  if (totalCols < 1) return 1;
+  const infoCol = map[HEADER_INFO_STATUS] || -1;
+  const checkCol = map[HEADER_READ_CHECK] || -1;
+  const vals = sheet.getRange(2, 1, lastRow - 1, totalCols).getValues();
+  for (let r = vals.length - 1; r >= 0; r--) {
+    const row = vals[r];
+    for (let c = 0; c < row.length; c++) {
+      const col1 = c + 1;
+      if (col1 === infoCol) continue;
+      const v = row[c];
+      if (col1 === checkCol) {
+        if (v === true || String(v).trim().toLowerCase() === 'true') return r + 2;
+        continue;
+      }
+      if (String(v === null || v === undefined ? '' : v).trim() !== '') {
+        return r + 2;
       }
     }
-  });
-  return maxData;
+  }
+  return 1;
 }
 
 function copyInfoFormulaIfNeeded_(sheet, map, targetRow) {
@@ -323,26 +350,33 @@ function doPost(e) {
  * Strictly READ-ONLY list handler (no ScriptLock, no writes).
  */
 function handleList_() {
-  const sheet = getSheet_();
-  const { headers, map } = getHeaderMap_(sheet);
-  const lastRow = findLastDataRow_(sheet, map);
-  const books = [];
-  if (lastRow >= 2 && headers.length > 0) {
-    const data = sheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
-    for (let i = 0; i < data.length; i++) {
-      const sheetRow = i + 2;
-      const rowObj = rowToObject_(headers, data[i], sheetRow);
-      // Include rows with a positive Nr. or at least a title
-      if (rowObj[HEADER_NR] > 0 || hasTitle_(rowObj)) {
-        books.push(rowObj);
+  const lock = LockService.getScriptLock();
+  const hasLock = lock.tryLock(3000);
+  try {
+    const sheet = getSheet_();
+    const tz = getSpreadsheetTimeZone_();
+    const { headers, map } = getHeaderMap_(sheet);
+    const lastRow = findLastDataRow_(sheet, map, headers.length);
+    const books = [];
+    if (lastRow >= 2 && headers.length > 0) {
+      const data = sheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+      for (let i = 0; i < data.length; i++) {
+        const sheetRow = i + 2;
+        const rowObj = rowToObject_(headers, data[i], sheetRow, tz);
+        // Include rows with a positive Nr. or at least a title
+        if (rowObj[HEADER_NR] > 0 || hasTitle_(rowObj)) {
+          books.push(rowObj);
+        }
       }
     }
+    return {
+      ok: true,
+      books: books,
+      serverTime: new Date().toISOString(),
+    };
+  } finally {
+    if (hasLock) lock.releaseLock();
   }
-  return {
-    ok: true,
-    books: books,
-    serverTime: new Date().toISOString(),
-  };
 }
 
 function handleAddBook_(body) {
@@ -364,26 +398,45 @@ function handleAddBook_(body) {
     }
 
     const sheet = getSheet_();
+    const tz = getSpreadsheetTimeZone_();
     const { headers, map } = getHeaderMap_(sheet);
     const nrCol = map[HEADER_NR];
     if (!nrCol) throw new Error('Mangler kolonnen "' + HEADER_NR + '".');
 
-    const lastDataRow = findLastDataRow_(sheet, map);
+    const lastDataRow = findLastDataRow_(sheet, map, headers.length);
     const targetRow = lastDataRow + 1;
+    if (targetRow > sheet.getMaxRows()) {
+      sheet.insertRowsAfter(sheet.getMaxRows(), 100);
+    }
     const newNr = findMaxNr_(sheet, nrCol, lastDataRow) + 1;
     const fields = body.fields || {};
 
-    sheet.getRange(targetRow, nrCol).setValue(newNr);
+    const infoCol = map[HEADER_INFO_STATUS] || -1;
+    const rowArr = new Array(headers.length).fill('');
+    rowArr[nrCol - 1] = newNr;
 
     Object.keys(fields).forEach(h => {
       const trimmed = String(h).trim();
       if (!WRITABLE_HEADERS.has(trimmed)) return;
       const col = map[trimmed];
       if (!col) return;
-      const cell = sheet.getRange(targetRow, col);
-      if (trimmed === HEADER_ISBN) cell.setNumberFormat('@');
-      cell.setValue(sanitizeForSheet_(trimmed, fields[h]));
+      if (needsTextFormat_(trimmed, fields[h])) {
+        sheet.getRange(targetRow, col).setNumberFormat('@');
+      }
+      rowArr[col - 1] = sanitizeForSheet_(trimmed, fields[h]);
     });
+
+    // Write contiguous slices around the Info-status formula column
+    if (infoCol > 0 && infoCol <= headers.length) {
+      if (infoCol > 1) {
+        sheet.getRange(targetRow, 1, 1, infoCol - 1).setValues([rowArr.slice(0, infoCol - 1)]);
+      }
+      if (infoCol < headers.length) {
+        sheet.getRange(targetRow, infoCol + 1, 1, headers.length - infoCol).setValues([rowArr.slice(infoCol)]);
+      }
+    } else {
+      sheet.getRange(targetRow, 1, 1, headers.length).setValues([rowArr]);
+    }
 
     copyInfoFormulaIfNeeded_(sheet, map, targetRow);
     SpreadsheetApp.flush();
@@ -391,7 +444,7 @@ function handleAddBook_(body) {
     const freshValues = sheet.getRange(targetRow, 1, 1, headers.length).getValues()[0];
     const resp = {
       ok: true,
-      book: rowToObject_(headers, freshValues, targetRow),
+      book: rowToObject_(headers, freshValues, targetRow, tz),
       serverTime: new Date().toISOString(),
     };
     if (reqId) {
@@ -412,23 +465,33 @@ function handlePatchBook_(body) {
   }
 
   try {
+    const reqId = typeof body.clientRequestId === 'string' ? body.clientRequestId.trim() : '';
+    const scriptCache = CacheService.getScriptCache();
+    if (reqId) {
+      const cached = scriptCache.get('patch_' + reqId);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    }
+
     const sheet = getSheet_();
+    const tz = getSpreadsheetTimeZone_();
     const { headers, map } = getHeaderMap_(sheet);
     const nrCol = map[HEADER_NR];
     const origCol = map[HEADER_ORIG_TITLE];
     const edCol = map[HEADER_ED_TITLE];
     if (!nrCol) throw new Error('Mangler kolonnen "' + HEADER_NR + '".');
 
-    const lastDataRow = findLastDataRow_(sheet, map);
-    const targetNr = Number(body.nr);
+    const lastDataRow = findLastDataRow_(sheet, map, headers.length);
+    const targetNrRaw = Number(body.nr);
+    const targetNr = !isNaN(targetNrRaw) ? Math.trunc(targetNrRaw) : NaN;
     const expectedTitle = String(body.expectedTitle || '').trim();
-    const allRows = lastDataRow >= 2 ? sheet.getRange(2, 1, lastDataRow - 1, headers.length).getValues() : [];
 
-    let matchedRowIdx = -1; // 0-based index into allRows
+    let matchedRowIdx = -1; // 0-based index from row 2
     let needsStampNr = false;
 
     if (targetNr < 0) {
-      // Manually added row whose Nr. was blank when `list` ran
+      const allRows = lastDataRow >= 2 ? sheet.getRange(2, 1, lastDataRow - 1, headers.length).getValues() : [];
       const guessIdx = Math.abs(targetNr) - 2;
       const rowMatchesTitle = (rVals) => {
         if (!expectedTitle) return false;
@@ -436,13 +499,12 @@ function handlePatchBook_(body) {
         const t2 = edCol ? String(rVals[edCol - 1] || '').trim() : '';
         return t1 === expectedTitle || t2 === expectedTitle;
       };
-      const isBlankNr = (rVals) => String(rVals[nrCol - 1] || '').trim() === '';
+      const isBlankNr = (rVals) => parsePositiveNr_(rVals[nrCol - 1]) === 0;
 
       if (guessIdx >= 0 && guessIdx < allRows.length && isBlankNr(allRows[guessIdx]) && rowMatchesTitle(allRows[guessIdx])) {
         matchedRowIdx = guessIdx;
         needsStampNr = true;
       } else {
-        // Fallback scan for blank-Nr rows matching expectedTitle
         const blankMatches = [];
         const stampedMatches = [];
         for (let i = 0; i < allRows.length; i++) {
@@ -464,9 +526,10 @@ function handlePatchBook_(body) {
         }
       }
     } else if (!isNaN(targetNr) && targetNr > 0) {
+      const nrVals = lastDataRow >= 2 ? sheet.getRange(2, nrCol, lastDataRow - 1, 1).getValues() : [];
       const hits = [];
-      for (let i = 0; i < allRows.length; i++) {
-        if (Number(allRows[i][nrCol - 1]) === targetNr) {
+      for (let i = 0; i < nrVals.length; i++) {
+        if (parsePositiveNr_(nrVals[i][0]) === targetNr) {
           hits.push(i);
         }
       }
@@ -487,30 +550,70 @@ function handlePatchBook_(body) {
       sheet.getRange(sheetRow, nrCol).setValue(newNr);
     }
 
+    // Read live row BEFORE writing patchFields (preserves live start date, read state & conflict check)
+    const liveRow = sheet.getRange(sheetRow, 1, 1, headers.length).getValues()[0];
     const patchFields = body.patchFields || {};
+    const expectedValues = body.expectedValues || null;
+
+    if (expectedValues) {
+      const patchKeys = Object.keys(patchFields);
+      for (let i = 0; i < patchKeys.length; i++) {
+        const h = patchKeys[i];
+        const trimmed = String(h).trim();
+        if (!WRITABLE_HEADERS.has(trimmed) || !(h in expectedValues)) continue;
+        const col = map[trimmed];
+        if (!col) continue;
+        const liveFmt = String(formatCellValue_(trimmed, liveRow[col - 1], tz) || '').trim();
+        const expFmt = String(expectedValues[h] === null || expectedValues[h] === undefined ? '' : expectedValues[h]).trim();
+        const newFmt = String(patchFields[h] === null || patchFields[h] === undefined ? '' : patchFields[h]).trim();
+        if (liveFmt !== expFmt && liveFmt !== newFmt) {
+          return {
+            ok: false,
+            code: 'CONFLICT',
+            error: 'Feltet "' + trimmed + '" ble endret i Google Sheets imens. Oppdaterer og viser ny verdi.',
+            live: rowToObject_(headers, liveRow, sheetRow, tz),
+          };
+        }
+      }
+    }
+
+    const startCol = map[HEADER_DATE_STARTED];
+    const readCol = map[HEADER_READ_CHECK];
+    const statusCol = map[HEADER_READ_STATUS];
+    const dateCol = map[HEADER_DATE_READ];
+    const countCol = map[HEADER_READ_COUNT];
+    const noteCol = map[HEADER_READING_NOTE];
+
+    const liveStart = startCol ? String(formatCellValue_(HEADER_DATE_STARTED, liveRow[startCol - 1], tz) || '').trim() : '';
+    const liveAlreadyRead = (readCol && formatCellValue_(HEADER_READ_CHECK, liveRow[readCol - 1], tz) === true)
+      || (statusCol && String(liveRow[statusCol - 1] || '').trim().toLowerCase() === 'lest');
+    const liveDateRead = dateCol ? String(formatCellValue_(HEADER_DATE_READ, liveRow[dateCol - 1], tz) || '').trim() : '';
+    const liveCount = countCol ? (Number(liveRow[countCol - 1]) || 0) : 0;
+
     Object.keys(patchFields).forEach(h => {
       const trimmed = String(h).trim();
       if (!WRITABLE_HEADERS.has(trimmed)) return;
       const col = map[trimmed];
       if (!col) return;
       const cell = sheet.getRange(sheetRow, col);
-      if (trimmed === HEADER_ISBN) cell.setNumberFormat('@');
+      if (needsTextFormat_(trimmed, patchFields[h])) cell.setNumberFormat('@');
       cell.setValue(sanitizeForSheet_(trimmed, patchFields[h]));
     });
 
     // Server-side safe merge for Ferdiglest transition (preserves concurrent Sheets edits!)
     const serverMerge = body.serverMerge || {};
     if (serverMerge.finishTransition) {
-      const liveRow = sheet.getRange(sheetRow, 1, 1, headers.length).getValues()[0];
-      const countCol = map[HEADER_READ_COUNT];
-      if (countCol) {
-        const currentCount = Number(liveRow[countCol - 1]) || 0;
-        sheet.getRange(sheetRow, countCol).setValue(currentCount + 1);
+      const endDate = String(serverMerge.endDate || '').trim();
+      const effectiveStart = liveStart || String(serverMerge.startDate || '').trim();
+      const sameDateAlreadyRead = liveAlreadyRead && endDate && liveDateRead === endDate;
+
+      if (countCol && !sameDateAlreadyRead) {
+        const baseCount = (liveAlreadyRead && liveCount === 0) ? 1 : liveCount;
+        sheet.getRange(sheetRow, countCol).setValue(baseCount + 1);
       }
-      const noteCol = map[HEADER_READING_NOTE];
-      if (noteCol && serverMerge.startDate && serverMerge.endDate) {
+      if (noteCol && effectiveStart && endDate) {
         const liveNote = liveRow[noteCol - 1];
-        const merged = mergeLeseperiodeServer_(liveNote, serverMerge.startDate, serverMerge.endDate);
+        const merged = mergeLeseperiodeServer_(liveNote, effectiveStart, endDate);
         if (merged !== String(liveNote || '').trim()) {
           sheet.getRange(sheetRow, noteCol).setValue(sanitizeForSheet_(HEADER_READING_NOTE, merged));
         }
@@ -521,11 +624,15 @@ function handlePatchBook_(body) {
     SpreadsheetApp.flush();
 
     const freshValues = sheet.getRange(sheetRow, 1, 1, headers.length).getValues()[0];
-    return {
+    const resp = {
       ok: true,
-      book: rowToObject_(headers, freshValues, sheetRow),
+      book: rowToObject_(headers, freshValues, sheetRow, tz),
       serverTime: new Date().toISOString(),
     };
+    if (reqId) {
+      scriptCache.put('patch_' + reqId, JSON.stringify(resp), 600);
+    }
+    return resp;
   } finally {
     lock.releaseLock();
   }

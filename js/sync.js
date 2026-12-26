@@ -12,7 +12,9 @@ import {
 
 const CACHE_KEY = 'bokilla_cache_v1';
 const CONFIG_KEY = 'bokilla_config_v1';
+const OUTBOX_KEY = 'bokilla_outbox_v1';
 const AUTO_SYNC_COOLDOWN_MS = 15000;
+const GAS_TIMEOUT_MS = 30000;
 
 export const DEFAULT_CONFIG = {
   apiUrl: '',
@@ -133,6 +135,9 @@ export class Store {
     this.syncStatus = 'preview'; // synced | syncing | preview | unconfigured | offline | error
     this.lastError = '';
     this.lastAutoSyncAttempt = 0;
+    this.mutationSeq = 0;
+    this.syncPromise = null;
+    this.lastSyncChangedCount = 0;
   }
 
   subscribe(fn) {
@@ -140,8 +145,8 @@ export class Store {
     return () => this.listeners.delete(fn);
   }
 
-  emit(reason = 'update') {
-    for (const fn of this.listeners) fn(this, reason);
+  emit(reason = 'update', meta = {}) {
+    for (const fn of this.listeners) fn(this, reason, meta);
   }
 
   notify(type, message, extra = {}) {
@@ -186,6 +191,19 @@ export class Store {
     if (!creds) {
       this.notify('error', 'Ugyldig QR-koblingslenke. Kontroller at lenken kommer fra din egen Bokilla-app.');
       return false;
+    }
+    if (
+      this.isConfigured() &&
+      (creds.apiUrl !== this.config.apiUrl || creds.token !== this.config.token) &&
+      typeof window.confirm === 'function'
+    ) {
+      const m = creds.apiUrl.match(/\/macros\/s\/([^/]+)/);
+      const scriptId = m ? `${m[1].slice(0, 12)}…` : 'ukjent';
+      const ok = window.confirm(`Denne enheten er allerede koblet til Bokilla. Vil du bytte til ny kobling (script ${scriptId})?`);
+      if (!ok) {
+        this.notify('info', 'Behold eksisterende kobling.');
+        return false;
+      }
     }
     this.saveConfig({ apiUrl: creds.apiUrl, token: creds.token });
     this.notify('success', 'Enheten er koblet til Google Sheets!');
@@ -234,7 +252,7 @@ export class Store {
     }
   }
 
-  async postGas(payload) {
+  async postGas(payload, timeoutMs = GAS_TIMEOUT_MS) {
     if (!this.isConfigured()) {
       return { ok: false, code: 'PREVIEW', error: 'Koble til Google Sheets i Innstillinger for å lagre permanent.' };
     }
@@ -242,28 +260,90 @@ export class Store {
       return { ok: false, code: 'OFFLINE', error: 'Krever nettforbindelse for å lagre til Google Sheets.' };
     }
 
-    const resp = await this.fetchImpl(this.config.apiUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ ...payload, token: this.config.token }),
-    });
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    let resp;
+    try {
+      resp = await this.fetchImpl(this.config.apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ ...payload, token: this.config.token }),
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+      });
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      const isAbort = err && err.name === 'AbortError';
+      return {
+        ok: false,
+        code: 'NETWORK',
+        error: isAbort
+          ? 'Tidsavbrudd mot Google Apps Script – sjekk nettforbindelsen og prøv igjen.'
+          : 'Nettverksfeil – endringen ble ikke lagret.',
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
 
-    const text = await resp.text();
+    let text = '';
+    try {
+      text = await resp.text();
+    } catch {
+      return { ok: false, code: 'NETWORK', error: `Kunne ikke lese svar fra server (HTTP ${resp.status}).` };
+    }
+
     let data;
     try {
       data = JSON.parse(text);
     } catch {
-      // Often happens when Apps Script deployment access is set to "Only myself" (returns Google sign-in HTML)
       const isHtml = /<html|<!doctype/i.test(text);
       return {
         ok: false,
         code: 'NON_JSON_RESPONSE',
         error: isHtml
-          ? 'Google returnerte en HTML-innloggingsside i stedet for JSON. Sjekk at Apps Script er utrullt med Tilgang: «Alle» og riktig /exec-URL.'
-          : 'Uventet svar fra Google Apps Script.',
+          ? `Google returnerte en HTML-side (HTTP ${resp.status}) i stedet for JSON. Sjekk at Apps Script er utrullt med Tilgang: «Alle» og riktig /exec-URL.`
+          : `Uventet svar fra Google Apps Script (HTTP ${resp.status}).`,
       };
     }
     return data;
+  }
+
+  getOutbox() {
+    const list = safeReadJSON(this.storage, OUTBOX_KEY);
+    return Array.isArray(list) ? list : [];
+  }
+
+  queueOutboxPatch(entry) {
+    const list = this.getOutbox().filter((x) => x.clientRequestId !== entry.clientRequestId);
+    list.push({ ...entry, queuedAt: new Date().toISOString() });
+    safeWriteJSON(this.storage, OUTBOX_KEY, list.slice(-25));
+  }
+
+  async flushOutbox() {
+    if (!this.isConfigured() || !this.isOnline()) return 0;
+    const queue = this.getOutbox();
+    if (!queue.length) return 0;
+    const remaining = [];
+    let flushed = 0;
+    for (const item of queue) {
+      const res = await this.postGas(item.payload);
+      if (res && res.ok && res.book) {
+        flushed++;
+        this.mutationSeq++;
+        const updatedBook = normalizeBook(res.book);
+        const idx = this.books.findIndex((b) => b.nr === item.nr || b.nr === updatedBook.nr);
+        if (idx !== -1) this.books[idx] = updatedBook;
+        else this.books.push(updatedBook);
+      } else if (!res || res.code === 'NETWORK' || res.code === 'OFFLINE' || res.code === 'LOCK_TIMEOUT') {
+        remaining.push(item);
+      }
+    }
+    safeWriteJSON(this.storage, OUTBOX_KEY, remaining);
+    if (flushed > 0) {
+      this.saveCache();
+      this.emit('patch');
+      this.notify('success', `Sendte ${flushed} ventende ${flushed === 1 ? 'endring' : 'endringer'} til Google Sheets.`);
+    }
+    return flushed;
   }
 
   async syncNow({ background = false, force = false } = {}) {
@@ -277,6 +357,9 @@ export class Store {
       this.emit('status');
       return false;
     }
+    if (this.syncPromise) {
+      return this.syncPromise;
+    }
 
     const now = Date.now();
     if (background && !force && now - this.lastAutoSyncAttempt < AUTO_SYNC_COOLDOWN_MS) {
@@ -284,42 +367,59 @@ export class Store {
     }
     this.lastAutoSyncAttempt = now;
 
-    this.syncStatus = 'syncing';
-    this.emit('status');
-
-    try {
-      const res = await this.postGas({ action: 'list' });
-      if (!res || !res.ok) {
-        this.syncStatus = 'error';
-        this.lastError = (res && res.error) || 'Kunne ikke hente katalogen.';
-        this.emit('status');
-        if (!background) this.notify('error', this.lastError);
-        return false;
-      }
-
-      const prevBooks = this.books;
-      const nextBooks = normalizeCatalog(res.books || []);
-      const changedCount = prevBooks.length ? diffCatalogCount(prevBooks, nextBooks) : 0;
-
-      this.books = nextBooks;
-      this.lastError = '';
-      this.syncStatus = 'synced';
-      this.saveCache(res.serverTime || new Date().toISOString());
-      this.emit('sync');
-
-      if (changedCount > 0 && background) {
-        this.notify('info', `Hentet ${changedCount} ${changedCount === 1 ? 'endring' : 'endringer'} fra Google Sheets.`);
-      } else if (!background) {
-        this.notify('success', `Synkronisert (${nextBooks.length} bøker).`);
-      }
-      return true;
-    } catch (err) {
-      this.syncStatus = 'error';
-      this.lastError = String(err && err.message || 'Nettverksfeil under synkronisering.');
+    this.syncPromise = (async () => {
+      await this.flushOutbox();
+      const prevStatus = this.syncStatus;
+      const startSeq = this.mutationSeq;
+      this.syncStatus = 'syncing';
       this.emit('status');
-      if (!background) this.notify('error', this.lastError);
-      return false;
-    }
+
+      try {
+        const res = await this.postGas({ action: 'list' });
+        if (!res || !res.ok) {
+          this.syncStatus = 'error';
+          this.lastError = (res && res.error) || 'Kunne ikke hente katalogen.';
+          this.emit('status');
+          if (!background || prevStatus === 'synced') this.notify('error', this.lastError);
+          return false;
+        }
+
+        // Discard stale list snapshot if a local mutation completed while list was in flight
+        if (this.mutationSeq !== startSeq) {
+          this.syncStatus = 'synced';
+          this.emit('status');
+          return true;
+        }
+
+        const prevBooks = this.books;
+        const nextBooks = normalizeCatalog(res.books || []);
+        const changedCount = prevBooks.length ? diffCatalogCount(prevBooks, nextBooks) : nextBooks.length;
+        this.lastSyncChangedCount = changedCount;
+
+        this.books = nextBooks;
+        this.lastError = '';
+        this.syncStatus = 'synced';
+        this.saveCache(res.serverTime || new Date().toISOString());
+        this.emit('sync', { changedCount });
+
+        if (changedCount > 0 && background && prevBooks.length > 0) {
+          this.notify('info', `Hentet ${changedCount} ${changedCount === 1 ? 'endring' : 'endringer'} fra Google Sheets.`);
+        } else if (!background) {
+          this.notify('success', `Synkronisert (${nextBooks.length} bøker).`);
+        }
+        return true;
+      } catch (err) {
+        this.syncStatus = 'error';
+        this.lastError = String((err && err.message) || 'Nettverksfeil under synkronisering.');
+        this.emit('status');
+        if (!background || prevStatus === 'synced') this.notify('error', this.lastError);
+        return false;
+      } finally {
+        this.syncPromise = null;
+      }
+    })();
+
+    return this.syncPromise;
   }
 
   /**
@@ -328,7 +428,7 @@ export class Store {
    * Handles nr < 0 (manually added row without Nr.) by passing expectedTitle and
    * promoting the local book key to the returned permanent Nr.
    */
-  async patchBook(nr, dirtyFields, expectedTitle = '', serverMerge = null) {
+  async patchBook(nr, dirtyFields, expectedTitle = '', serverMerge = null, options = {}) {
     const patchFields = serializePatchForSheet(dirtyFields);
     const hasServerMerge = Boolean(serverMerge && serverMerge.finishTransition);
     if (!Object.keys(patchFields).length && !hasServerMerge) {
@@ -353,39 +453,69 @@ export class Store {
       }
       const updated = normalizeBook(mergedRaw, idx);
       this.books[idx] = updated;
+      this.mutationSeq++;
       this.saveCache();
-      this.emit('local-edit');
+      this.emit('local-edit', { oldNr: nr, newNr: updated.nr });
       this.notify('info', 'Lagret lokalt i forhåndsvisning (koble til Google Sheets for permanent lagring).');
-      return { ok: true, book: updated, preview: true };
+      return { ok: true, book: updated, oldNr: nr, newNr: updated.nr, preview: true };
     }
 
-    if (!this.isOnline()) {
-      const msg = 'Krever nettforbindelse for å lagre til Google Sheets.';
-      this.notify('error', msg);
-      return { ok: false, code: 'OFFLINE', error: msg };
-    }
-
+    const clientRequestId = options.clientRequestId || generateRequestId();
     const payload = {
       action: 'patchBook',
+      clientRequestId,
       nr,
       patchFields,
     };
     if (nr < 0 && expectedTitle) payload.expectedTitle = expectedTitle;
     if (hasServerMerge) payload.serverMerge = serverMerge;
+    if (options.expectedValues) payload.expectedValues = serializePatchForSheet(options.expectedValues);
 
-    const res = await this.postGas(payload);
-    if (!res || !res.ok) {
-      if (res && res.code === 'STALE_ID') {
-        this.notify('info', 'Raden fikk nettopp nytt Nr. i Google Sheets – oppdaterer katalogen. Prøv igjen.');
-        await this.syncNow({ background: true, force: true });
-      } else {
-        this.notify('error', (res && res.error) || 'Kunne ikke lagre endringen.');
+    if (!this.isOnline()) {
+      if (options.queueOffline) {
+        this.queueOutboxPatch({ nr, clientRequestId, payload });
+        this.notify('info', 'Offline: endringen er lagt i kø og sendes når du er på nett igjen.');
+        return { ok: false, code: 'QUEUED', error: 'Lagt i kø for synk når du er på nett.' };
       }
+      const msg = 'Krever nettforbindelse for å lagre til Google Sheets.';
+      this.notify('error', msg);
+      return { ok: false, code: 'OFFLINE', error: msg };
+    }
+
+    let res = await this.postGas(payload);
+    if (res && res.code === 'STALE_ID' && !options._retriedStale) {
+      await this.syncNow({ background: true, force: true });
+      const freshMatch = this.books.find((b) =>
+        (expectedTitle && (b.originalTitle === expectedTitle || b.editionTitle === expectedTitle)) || b.nr === nr
+      );
+      if (freshMatch && freshMatch.nr !== nr) {
+        return this.patchBook(freshMatch.nr, dirtyFields, expectedTitle, serverMerge, {
+          ...options,
+          clientRequestId,
+          _retriedStale: true,
+        });
+      }
+    }
+
+    if (!res || !res.ok) {
+      if (res && res.code === 'CONFLICT' && res.live) {
+        const liveBook = normalizeBook(res.live);
+        const idx = this.books.findIndex((b) => b.nr === nr || b.nr === liveBook.nr);
+        if (idx !== -1) this.books[idx] = liveBook;
+        this.emit('patch', { oldNr: nr, newNr: liveBook.nr });
+      }
+      if (res && res.code === 'NETWORK' && options.queueOffline) {
+        this.queueOutboxPatch({ nr, clientRequestId, payload });
+        this.notify('info', 'Nettverksfeil: endringen er lagt i kø og sendes automatisk senere.');
+        return { ok: false, code: 'QUEUED', error: 'Lagt i kø for synk.' };
+      }
+      this.notify('error', (res && res.error) || 'Kunne ikke lagre endringen.');
       return res || { ok: false, code: 'ERROR', error: 'Ukjent feil.' };
     }
 
     const updatedBook = normalizeBook(res.book);
-    const idx = this.books.findIndex((b) => b.nr === nr);
+    this.mutationSeq++;
+    const idx = this.books.findIndex((b) => b.nr === nr || b.nr === updatedBook.nr);
     if (idx !== -1) {
       this.books[idx] = updatedBook;
     } else {
@@ -393,8 +523,8 @@ export class Store {
     }
     this.saveCache(res.serverTime || new Date().toISOString());
     this.syncStatus = 'synced';
-    this.emit('patch');
-    return { ok: true, book: updatedBook };
+    this.emit('patch', { oldNr: nr, newNr: updatedBook.nr });
+    return { ok: true, book: updatedBook, oldNr: nr, newNr: updatedBook.nr };
   }
 
   async addBook(canonicalFields, clientRequestId = generateRequestId()) {
@@ -405,6 +535,7 @@ export class Store {
       const raw = { ...sheetFields, 'Nr.': maxNr + 1 };
       const added = normalizeBook(raw);
       this.books.unshift(added);
+      this.mutationSeq++;
       this.saveCache();
       this.emit('add');
       this.notify('info', 'Lagt til lokalt i forhåndsvisning (koble til Google Sheets for permanent lagring).');
@@ -417,17 +548,18 @@ export class Store {
       return { ok: false, code: 'OFFLINE', error: msg };
     }
 
-    const res = await this.postGas({
-      action: 'addBook',
-      clientRequestId,
-      fields: sheetFields,
-    });
+    const payload = { action: 'addBook', clientRequestId, fields: sheetFields };
+    let res = await this.postGas(payload);
+    if (res && res.code === 'NETWORK') {
+      res = await this.postGas(payload);
+    }
     if (!res || !res.ok) {
       this.notify('error', (res && res.error) || 'Kunne ikke lagre ny bok.');
       return res || { ok: false, code: 'ERROR', error: 'Ukjent feil.' };
     }
 
     const added = normalizeBook(res.book);
+    this.mutationSeq++;
     // Avoid duplicates if retry returned cached idempotent response
     const existingIdx = this.books.findIndex((b) => b.nr === added.nr);
     if (existingIdx !== -1) this.books[existingIdx] = added;

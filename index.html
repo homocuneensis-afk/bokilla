@@ -8,6 +8,7 @@
   <title>Bokilla — Boksalong &amp; Lesekompass</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
+  <link rel="apple-touch-icon" href="./assets/icon-180.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -53,9 +54,9 @@
           <span id="sync-label">Laster…</span>
         </div>
         <div class="sidebar__actions">
-          <button id="btn-sync-now" class="icon-btn" type="button" title="Synk nå">↻</button>
-          <button id="btn-theme" class="icon-btn" type="button" title="Bytt lys / mørk leselampe">☾</button>
-          <button id="btn-settings" class="icon-btn" type="button" title="Innstillinger">⚙</button>
+          <button id="btn-sync-now" class="icon-btn" type="button" title="Synk nå" aria-label="Synk nå">↻</button>
+          <button id="btn-theme" class="icon-btn" type="button" title="Bytt lys / mørk leselampe" aria-label="Bytt lys eller mørk leselampe">☾</button>
+          <button id="btn-settings" class="icon-btn" type="button" title="Innstillinger" aria-label="Innstillinger">⚙</button>
         </div>
       </div>
     </aside>
@@ -75,9 +76,9 @@
         </div>
 
         <div class="topbar__controls">
-          <button id="btn-sync-mobile" class="icon-btn topbar__mobile-only" type="button" title="Synk nå">↻</button>
-          <button id="btn-theme-mobile" class="icon-btn topbar__mobile-only" type="button" title="Lys / mørk">☾</button>
-          <button id="btn-settings-mobile" class="icon-btn topbar__mobile-only" type="button" title="Innstillinger">⚙</button>
+          <button id="btn-sync-mobile" class="icon-btn topbar__mobile-only" type="button" title="Synk nå" aria-label="Synk nå">↻</button>
+          <button id="btn-theme-mobile" class="icon-btn topbar__mobile-only" type="button" title="Lys / mørk" aria-label="Bytt lys eller mørk leselampe">☾</button>
+          <button id="btn-settings-mobile" class="icon-btn topbar__mobile-only" type="button" title="Innstillinger" aria-label="Innstillinger">⚙</button>
         </div>
       </header>
 
@@ -160,6 +161,76 @@
           <p class="tonight-count muted" id="tonight-count"></p>
           <div id="tonight-picks" class="card-grid card-grid--picks"></div>
         </section>
+
+        <!-- Del 1.3: Reading List by Season, Mood & Pace -->
+        <section class="section-block panel-card vibes-panel">
+          <div class="section-head">
+            <div>
+              <h3>Leseliste etter årstid, humør &amp; tempo</h3>
+              <p class="muted">Profilerer alle uleste bøker (kombinerer egne tags, sjanger, undertema og smak).</p>
+            </div>
+            <button id="btn-vibes-to-wheel" class="btn btn--secondary btn--sm" type="button">Send til Lykkehjulet</button>
+          </div>
+          <div class="vibes-controls">
+            <label>Årstid
+              <select id="vibe-season">
+                <option value="">Alle årstider</option>
+                <option value="Vår">Vår</option>
+                <option value="Sommer">Sommer</option>
+                <option value="Høst">Høst</option>
+                <option value="Vinter">Vinter</option>
+              </select>
+            </label>
+            <label>Humør
+              <select id="vibe-mood">
+                <option value="">Alle humør</option>
+                <option value="Mørk & intens">Mørk &amp; intens</option>
+                <option value="Tankefull & litterær">Tankefull &amp; litterær</option>
+                <option value="Nysgjerrig & lærende">Nysgjerrig &amp; lærende</option>
+                <option value="Varm & lett">Varm &amp; lett</option>
+                <option value="Dyp & klassisk">Dyp &amp; klassisk</option>
+              </select>
+            </label>
+            <label>Tempo
+              <select id="vibe-tempo">
+                <option value="">Alle tempo</option>
+                <option value="Kort & rask">Kort &amp; rask (&lt; 220 s.)</option>
+                <option value="Jevn flyt">Jevn flyt (220–400 s.)</option>
+                <option value="Langsom & fordypende">Langsom &amp; fordypende (&gt; 400 s.)</option>
+                <option value="Ukjent lengde">Ukjent lengde</option>
+              </select>
+            </label>
+          </div>
+          <p class="muted" id="vibes-meta"></p>
+          <div id="vibes-list" class="card-grid card-grid--picks"></div>
+        </section>
+
+        <!-- Del 1.2: Wheel of Fortune -->
+        <section class="section-block panel-card wheel-panel">
+          <div class="section-head">
+            <div>
+              <h3>Lykkehjul</h3>
+              <p class="muted">La tilfeldighetene bestemme neste bok fra egen ulest hylle.</p>
+            </div>
+            <div class="wheel-actions">
+              <select id="wheel-mode" aria-label="Utvalg til lykkehjul">
+                <option value="all">Alle uleste fysiske</option>
+                <option value="table">Kun fra Lesebordet</option>
+                <option value="short">Kort / lettlest (&le; 250 s.)</option>
+                <option value="vibe">Fra valgt årstid / humør / tempo</option>
+              </select>
+              <button id="btn-wheel-redraw" class="btn btn--ghost btn--sm" type="button">Trekk nye</button>
+            </div>
+          </div>
+          <div class="wheel-stage">
+            <div class="wheel-wrap">
+              <div class="wheel-pointer" aria-hidden="true">▼</div>
+              <canvas id="book-wheel-canvas" width="320" height="320"></canvas>
+              <button id="btn-wheel-spin" class="btn btn--primary wheel-spin-btn" type="button">Spinn hjulet!</button>
+            </div>
+            <div id="wheel-winner" class="wheel-winner" hidden></div>
+          </div>
+        </section>
       </main>
 
       <!-- VIEW 2: INNSIKT & EKSPEDISJON -->
@@ -212,12 +283,12 @@
             <div class="chart-box"><canvas id="chart-timeline-years"></canvas><p class="chart-empty" hidden></p></div>
           </article>
 
-          <article class="panel-card">
+          <article class="panel-card" id="chart-timeline-months-card">
             <div class="panel-card__head">
               <h3>Månedsrytme</h3>
-              <span class="muted">Siste aktive år mot totalen</span>
+              <span class="muted">Siste aktive år mot årssnitt</span>
             </div>
-            <div class="chart-box"><canvas id="chart-timeline-months"></canvas></div>
+            <div class="chart-box"><canvas id="chart-timeline-months"></canvas><p class="chart-empty" hidden></p></div>
           </article>
 
           <article class="panel-card" id="chart-gender-card">
@@ -228,12 +299,12 @@
             <div class="chart-box"><canvas id="chart-gender"></canvas><p class="chart-empty" hidden></p></div>
           </article>
 
-          <article class="panel-card">
+          <article class="panel-card" id="chart-gender-season-card">
             <div class="panel-card__head">
               <h3>Forfatterkjønn per årstid</h3>
               <span class="muted">Fordeling blant leste bøker med dato</span>
             </div>
-            <div class="chart-box"><canvas id="chart-gender-season"></canvas></div>
+            <div class="chart-box"><canvas id="chart-gender-season"></canvas><p class="chart-empty" hidden></p></div>
           </article>
 
           <article class="panel-card" id="chart-decade-card">
@@ -251,9 +322,26 @@
             </div>
             <div class="chart-box"><canvas id="chart-length-duration"></canvas><p class="chart-empty" hidden></p></div>
           </article>
+
+          <article class="panel-card" id="chart-age-card">
+            <div class="panel-card__head">
+              <h3>Bok-alder-tidsmaskin</h3>
+              <span class="muted">Lesedato mot utgivelsesår</span>
+            </div>
+            <div class="chart-box"><canvas id="chart-book-age"></canvas><p class="chart-empty" hidden></p></div>
+          </article>
+
+          <article class="panel-card" id="chart-lang-journey-card">
+            <div class="panel-card__head">
+              <h3>Språkreise per år</h3>
+              <span class="muted">Utgavespråk lest + originalspråk-pass</span>
+            </div>
+            <div class="chart-box"><canvas id="chart-lang-journey"></canvas><p class="chart-empty" hidden></p></div>
+            <div id="editorial-lang-passport" class="passport-row"></div>
+          </article>
         </section>
 
-        <!-- Editorial Panels: Countries, Translation Bridge, Mood×Tempo -->
+        <!-- Editorial Panels: Countries, Translation Bridge, Mood×Tempo, Top Authors, Subthemes, Rhythm -->
         <section class="editorial-grid">
           <article class="panel-card">
             <div class="panel-card__head">
@@ -269,6 +357,30 @@
               <span class="muted">Originalspråk → Språk (utgave)</span>
             </div>
             <div id="editorial-translations" class="bar-list"></div>
+          </article>
+
+          <article class="panel-card">
+            <div class="panel-card__head">
+              <h3>Toppforfattere</h3>
+              <span class="muted">Flest bøker i hylla (lest / totalt)</span>
+            </div>
+            <div id="editorial-top-authors" class="bar-list"></div>
+          </article>
+
+          <article class="panel-card">
+            <div class="panel-card__head">
+              <h3>Tema-kart (Undertema)</h3>
+              <span class="muted">Klikk for å utforske temaet</span>
+            </div>
+            <div id="editorial-subthemes" class="bar-list"></div>
+          </article>
+
+          <article class="panel-card">
+            <div class="panel-card__head">
+              <h3>Leserytme &amp; Pauser</h3>
+              <span class="muted">Fra registrerte leseperioder</span>
+            </div>
+            <div id="editorial-reading-rhythm"></div>
           </article>
 
           <article class="panel-card">
@@ -325,6 +437,7 @@
           </select>
           <button id="btn-clear-filters" class="btn btn--ghost btn--sm" type="button">Nullstill</button>
         </div>
+        <div id="active-filter-chips" class="filter-chips" hidden></div>
 
         <p class="muted" id="library-result-meta"></p>
         <div id="library-container"></div>
@@ -441,7 +554,7 @@
 
   <!-- Generic Modal (Ferdiglest / Edit / Bingo / Settings) -->
   <div id="modal-backdrop" class="modal-backdrop" hidden>
-    <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <div class="modal__head">
         <h3 id="modal-title">Modal</h3>
         <button id="btn-close-modal" class="icon-btn" type="button" aria-label="Lukk">✕</button>

@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'bokilla-shell-v1';
+const CACHE_VERSION = 'bokilla-shell-v2';
 const RUNTIME_CACHE = 'bokilla-cdn-v1';
 
 const SHELL_FILES = [
@@ -7,9 +7,15 @@ const SHELL_FILES = [
   './manifest.webmanifest',
   './css/styles.css',
   './assets/icon.svg',
+  './assets/icon-180.png',
+  './assets/icon-192.png',
+  './assets/icon-512.png',
+  './assets/icon-maskable-512.png',
   './js/normalize.js',
   './js/covers.js',
   './js/sync.js',
+  './js/vibes.js',
+  './js/wheel.js',
   './js/insights.js',
   './js/charts.js',
   './js/lookup.js',
@@ -19,7 +25,7 @@ const SHELL_FILES = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_VERSION)
-      .then((cache) => cache.addAll(SHELL_FILES))
+      .then((cache) => cache.addAll(SHELL_FILES.map((u) => new Request(u, { cache: 'reload' }))))
       .then(() => self.skipWaiting())
   );
 });
@@ -85,12 +91,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Same-origin shell
+  // Same-origin shell: serve consistently from versioned cache so HTML and JS never mismatch
   if (url.origin === self.location.origin) {
-    if (request.mode === 'navigate' || url.pathname.endsWith('/index.html')) {
-      event.respondWith(networkFirstWithTimeout(request, 2500));
-    } else {
-      event.respondWith(staleWhileRevalidate(request, CACHE_VERSION));
-    }
+    event.respondWith(
+      caches.open(CACHE_VERSION).then(async (cache) => {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        try {
+          const resp = await fetch(request);
+          if (resp && resp.ok) cache.put(request, resp.clone());
+          return resp;
+        } catch {
+          if (request.mode === 'navigate') {
+            return (await cache.match('./index.html')) || Response.error();
+          }
+          return Response.error();
+        }
+      })
+    );
   }
 });

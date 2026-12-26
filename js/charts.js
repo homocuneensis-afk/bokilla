@@ -4,9 +4,13 @@
  * Origin Countries, Translation Bridge, 17-Shelf Exploration Map & Mood×Tempo Matrix.
  */
 
-import { filterByScope, getShelfStats } from './insights.js';
+import { filterByScope, getShelfStats, getTopAuthorsStats } from './insights.js';
 
 const chartRegistry = new Map();
+
+function prefersReducedMotion() {
+  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+}
 
 function getThemePalette() {
   const cs = getComputedStyle(document.documentElement);
@@ -37,11 +41,11 @@ export function destroyAllCharts() {
   chartRegistry.clear();
 }
 
-function mountChart(canvasId, config) {
+function mountChart(canvasId, config, ariaSummary = '') {
   const canvas = document.getElementById(canvasId);
   if (!canvas) return null;
+  const parent = canvas.parentElement;
   if (typeof window === 'undefined' || !window.Chart) {
-    const parent = canvas.parentElement;
     if (parent && !parent.querySelector('.chart-offline-note')) {
       canvas.hidden = true;
       const note = document.createElement('p');
@@ -51,6 +55,14 @@ function mountChart(canvasId, config) {
     }
     return null;
   }
+
+  canvas.hidden = false;
+  if (parent) {
+    const note = parent.querySelector('.chart-offline-note');
+    if (note) note.remove();
+  }
+  canvas.setAttribute('role', 'img');
+  if (ariaSummary) canvas.setAttribute('aria-label', ariaSummary);
 
   if (chartRegistry.has(canvasId)) {
     try {
@@ -87,7 +99,7 @@ function baseChartOptions(pal, { horizontal = false, stacked = false, onBarClick
   return {
     responsive: true,
     maintainAspectRatio: false,
-    animation: { duration: 420 },
+    animation: prefersReducedMotion() ? false : { duration: 420 },
     indexAxis: horizontal ? 'y' : 'x',
     onClick: onBarClick
       ? (evt, elements, chart) => {
@@ -165,33 +177,61 @@ export function renderInsightsVisuals(allBooks, scope, callbacks = {}) {
 
   // 8. Interactive 17-Shelf Exploration Map
   renderShelfMap(filterByScope(allBooks, 'owned_physical'), callbacks.onFilterShelf);
+
+  // 9. Del 6 + P2: Top Authors, Subtheme Map, Book-Age Time Machine, Reading Rhythm & Language Journey
+  renderTopAuthorsPanel(allBooks, scope, callbacks.onSearchAuthor);
+  renderSubthemePanel(scoped, callbacks.onSearchText);
+  renderBookAgeChart(readBooks, pal, callbacks.onOpenBook);
+  renderLanguageJourneyChart(readBooks, scoped, pal, callbacks.onFilterLanguagePair);
+  renderReadingRhythmPanel(readBooks);
 }
 
 function renderTimelineChart(readBooks, pal, onFilterYear) {
-  const dated = readBooks.filter((b) => b.dateRead);
-  setEmptyState('chart-timeline-card', dated.length < 2, 'Trenger minst 2 leste bøker med «Dato lest» for å vise lesetidslinje.');
-  if (dated.length < 2) return;
+  const events = [];
+  for (const b of readBooks) {
+    const evs = b.readEvents && b.readEvents.length ? b.readEvents : (b.dateRead ? [{ endDate: b.dateRead, precision: b.dateReadPrecision }] : []);
+    for (const ev of evs) {
+      if (ev.endDate) events.push({ book: b, endDate: ev.endDate, precision: ev.precision });
+    }
+  }
+  const hasEnough = events.length >= 2;
+  setEmptyState('chart-timeline-card', !hasEnough, 'Trenger minst 2 leste bøker med «Dato lest» for å vise lesetidslinje.');
+  setEmptyState('chart-timeline-months-card', !hasEnough, 'Trenger minst 2 daterte lesinger for å vise månedsmønster.');
+  if (!hasEnough) return;
 
   const yearMap = new Map();
-  for (const b of dated) {
-    const y = b.dateRead.slice(0, 4);
+  for (const ev of events) {
+    const y = Number(ev.endDate.slice(0, 4));
     yearMap.set(y, (yearMap.get(y) || 0) + 1);
   }
-  const years = [...yearMap.keys()].sort();
-  const counts = years.map((y) => yearMap.get(y));
+  const minY = Math.min(...yearMap.keys());
+  const maxY = Math.max(...yearMap.keys());
+  const years = [];
+  for (let y = minY; y <= maxY; y++) years.push(String(y));
+  const counts = years.map((y) => yearMap.get(Number(y)) || 0);
+  const movingAvg = counts.map((_, i) => {
+    const slice = counts.slice(Math.max(0, i - 1), Math.min(counts.length, i + 2));
+    return Number((slice.reduce((s, v) => s + v, 0) / slice.length).toFixed(1));
+  });
 
-  // Monthly breakdown for most recent active year (or last 12 months)
+  // Monthly breakdown for most recent active year vs average per year
   const monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Des'];
   const latestYear = years[years.length - 1];
   const monthlyLatest = new Array(12).fill(0);
-  const monthlyAllAvg = new Array(12).fill(0);
-  for (const b of dated) {
-    const mIdx = Number(b.dateRead.slice(5, 7)) - 1;
+  const monthlySum = new Array(12).fill(0);
+  const distinctDayYears = new Set();
+  for (const ev of events) {
+    if (ev.precision === 'year') continue;
+    const yr = ev.endDate.slice(0, 4);
+    distinctDayYears.add(yr);
+    const mIdx = Number(ev.endDate.slice(5, 7)) - 1;
     if (mIdx >= 0 && mIdx < 12) {
-      monthlyAllAvg[mIdx]++;
-      if (b.dateRead.startsWith(latestYear)) monthlyLatest[mIdx]++;
+      monthlySum[mIdx]++;
+      if (yr === latestYear) monthlyLatest[mIdx]++;
     }
   }
+  const numYears = Math.max(1, distinctDayYears.size);
+  const monthlyAvg = monthlySum.map((v) => Number((v / numYears).toFixed(1)));
 
   const opts = baseChartOptions(pal, {
     onBarClick: (label) => {
@@ -213,8 +253,8 @@ function renderTimelineChart(readBooks, pal, onFilterYear) {
         },
         {
           type: 'line',
-          label: 'Trend',
-          data: counts,
+          label: '3-års snitt',
+          data: movingAvg,
           borderColor: pal.terra,
           backgroundColor: pal.terra,
           tension: 0.32,
@@ -224,7 +264,7 @@ function renderTimelineChart(readBooks, pal, onFilterYear) {
       ],
     },
     options: opts,
-  });
+  }, `Lesetidslinje per år fra ${years[0]} til ${latestYear}`);
 
   mountChart('chart-timeline-months', {
     type: 'bar',
@@ -238,15 +278,15 @@ function renderTimelineChart(readBooks, pal, onFilterYear) {
           borderRadius: 5,
         },
         {
-          label: 'Alle år samlet',
-          data: monthlyAllAvg,
+          label: 'Snitt per år',
+          data: monthlyAvg,
           backgroundColor: pal.accentSoft,
           borderRadius: 5,
         },
       ],
     },
     options: baseChartOptions(pal),
-  });
+  }, `Månedlig lesing i ${latestYear} sammenlignet med årssnitt`);
 }
 
 function renderGenderCharts(scoped, readBooks, pal, onFilterGender) {
@@ -287,7 +327,8 @@ function renderGenderCharts(scoped, readBooks, pal, onFilterGender) {
     { key: 'sommer', label: 'Sommer', months: [6, 7, 8] },
     { key: 'host', label: 'Høst', months: [9, 10, 11] },
   ];
-  const datedKM = readBooks.filter((b) => b.dateRead && (b.gender === 'Kvinne' || b.gender === 'Mann'));
+  const datedKM = readBooks.filter((b) => b.dateRead && b.dateReadPrecision !== 'year' && (b.gender === 'Kvinne' || b.gender === 'Mann'));
+  setEmptyState('chart-gender-season-card', datedKM.length < 2, 'Trenger minst 2 daterte bøker med kjønn for sesonggraf.');
   if (datedKM.length >= 2) {
     mountChart('chart-gender-season', {
       type: 'bar',
@@ -309,27 +350,31 @@ function renderGenderCharts(scoped, readBooks, pal, onFilterGender) {
         ],
       },
       options: baseChartOptions(pal, { stacked: true }),
-    });
+    }, 'Forfatterkjønn fordelt på årstid');
   }
 }
 
 function renderDecadeChart(scoped, pal, onFilterDecade) {
-  const withYear = scoped.filter((b) => b.year && b.year >= 1870 && b.year <= 2030);
+  const withYear = scoped.filter((b) => b.year && b.year >= 1000 && b.year <= 2030);
   setEmptyState('chart-decade-card', withYear.length < 2, 'Trenger utgivelsesår på minst 2 bøker.');
   if (withYear.length < 2) return;
 
   const decadeMap = new Map();
   for (const b of withYear) {
-    const dec = `${Math.floor(b.year / 10) * 10}`;
+    const dec = b.year < 1870 ? '<1870' : `${Math.floor(b.year / 10) * 10}`;
     if (!decadeMap.has(dec)) decadeMap.set(dec, { read: 0, unread: 0 });
     if (b.isRead) decadeMap.get(dec).read++;
     else decadeMap.get(dec).unread++;
   }
-  const labels = [...decadeMap.keys()].sort();
+  const labels = [...decadeMap.keys()].sort((a, b) => {
+    if (a === '<1870') return -1;
+    if (b === '<1870') return 1;
+    return Number(a) - Number(b);
+  });
   mountChart('chart-decades', {
     type: 'bar',
     data: {
-      labels: labels.map((d) => `${d}-årene`),
+      labels: labels.map((d) => (d === '<1870' ? 'Før 1870' : `${d}-årene`)),
       datasets: [
         { label: 'Lest', data: labels.map((d) => decadeMap.get(d).read), backgroundColor: pal.accent, borderRadius: 4 },
         { label: 'Ulest', data: labels.map((d) => decadeMap.get(d).unread), backgroundColor: pal.accentSoft, borderRadius: 4 },
@@ -337,9 +382,13 @@ function renderDecadeChart(scoped, pal, onFilterDecade) {
     },
     options: baseChartOptions(pal, {
       stacked: true,
-      onBarClick: (lbl) => onFilterDecade && onFilterDecade(Number(lbl.slice(0, 4))),
+      onBarClick: (lbl) => {
+        if (!onFilterDecade) return;
+        if (lbl === 'Før 1870') onFilterDecade('pre1870');
+        else onFilterDecade(Number(lbl.slice(0, 4)));
+      },
     }),
-  });
+  }, 'Utgivelsestiår for lest og ulest');
 }
 
 function renderLengthDurationChart(readBooks, pal, onOpenBook) {
@@ -539,6 +588,220 @@ export function renderShelfMap(physicalOwned, onFilterShelf) {
   el.querySelectorAll('[data-shelf]').forEach((btn) => {
     btn.addEventListener('click', () => onFilterShelf && onFilterShelf(btn.dataset.shelf));
   });
+}
+
+function renderTopAuthorsPanel(allBooks, scope, onSearchAuthor) {
+  const el = document.getElementById('editorial-top-authors');
+  if (!el) return;
+  const top = getTopAuthorsStats(allBooks, scope, 10);
+  if (!top.length) {
+    el.innerHTML = '<p class="chart-empty">Ingen forfattere med 2+ bøker i dette utvalget.</p>';
+    return;
+  }
+  const max = top[0].total;
+  el.innerHTML = top
+    .map((a) => {
+      const wTot = Math.max(6, Math.round((a.total * 100) / max));
+      const wRead = a.total ? Math.round((a.read * 100) / a.total) : 0;
+      const shortName = a.author.split(';')[0];
+      return `<button type="button" class="bar-row" data-author="${escapeAttr(shortName)}" title="Klikk for å se bøker av ${escapeAttr(shortName)}">
+        <span class="bar-row__label">${escapeHtml(shortName)}</span>
+        <span class="bar-row__track">
+          <span class="bar-row__fill" style="width:${wTot}%">
+            <span class="bar-row__read" style="width:${wRead}%"></span>
+          </span>
+        </span>
+        <span class="bar-row__meta">${a.read}/${a.total}</span>
+      </button>`;
+    })
+    .join('');
+  el.querySelectorAll('[data-author]').forEach((btn) => {
+    btn.addEventListener('click', () => onSearchAuthor && onSearchAuthor(btn.dataset.author.split(',')[0].trim()));
+  });
+}
+
+function renderSubthemePanel(scoped, onSearchText) {
+  const el = document.getElementById('editorial-subthemes');
+  if (!el) return;
+  const map = new Map();
+  for (const b of scoped) {
+    const tokens = String(b.subtheme || '')
+      .split(/[/,;]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 3 && s.toLowerCase() !== 'ukjent');
+    const seenBook = new Set();
+    for (const tok of tokens) {
+      const key = tok.toLowerCase();
+      if (seenBook.has(key)) continue;
+      seenBook.add(key);
+      if (!map.has(key)) map.set(key, { label: tok, total: 0, read: 0 });
+      const e = map.get(key);
+      e.total++;
+      if (b.isRead) e.read++;
+    }
+  }
+  const top = [...map.values()].sort((a, b) => b.total - a.total).slice(0, 12);
+  if (!top.length) {
+    el.innerHTML = '<p class="chart-empty">Ingen undertemaer registrert i utvalget.</p>';
+    return;
+  }
+  const max = top[0].total;
+  el.innerHTML = top
+    .map((t) => {
+      const wTot = Math.max(6, Math.round((t.total * 100) / max));
+      const wRead = t.total ? Math.round((t.read * 100) / t.total) : 0;
+      return `<button type="button" class="bar-row" data-subtheme="${escapeAttr(t.label)}">
+        <span class="bar-row__label">${escapeHtml(t.label)}</span>
+        <span class="bar-row__track">
+          <span class="bar-row__fill" style="width:${wTot}%">
+            <span class="bar-row__read" style="width:${wRead}%"></span>
+          </span>
+        </span>
+        <span class="bar-row__meta">${t.read}/${t.total}</span>
+      </button>`;
+    })
+    .join('');
+  el.querySelectorAll('[data-subtheme]').forEach((btn) => {
+    btn.addEventListener('click', () => onSearchText && onSearchText(btn.dataset.subtheme));
+  });
+}
+
+function renderBookAgeChart(readBooks, pal, onOpenBook) {
+  const pts = readBooks
+    .filter((b) => b.dateRead && b.dateReadPrecision !== 'year' && b.year && b.year >= 1400 && b.year <= 2030)
+    .map((b) => ({
+      x: Number(b.dateRead.slice(0, 4)) + (Number(b.dateRead.slice(5, 7)) - 1) / 12,
+      y: b.year,
+      label: `${b.editionTitle || b.originalTitle} (${b.year}, lest ${b.dateRead})`,
+      book: b,
+    }));
+  setEmptyState('chart-age-card', pts.length < 3, 'Trenger minst 3 daterte bøker med utgivelsesår for å vise tidsmaskin.');
+  if (pts.length < 3) return;
+
+  const opts = baseChartOptions(pal);
+  opts.scales.x.title = { display: true, text: 'Lest (år)', color: pal.muted, font: { size: 11 } };
+  opts.scales.x.ticks.callback = (val) => `${Math.floor(val)}`;
+  opts.scales.y.beginAtZero = false;
+  opts.scales.y.title = { display: true, text: 'Utgivelsesår', color: pal.muted, font: { size: 11 } };
+  opts.plugins.tooltip.callbacks = { label: (ctx) => ctx.raw.label };
+  opts.onClick = (evt, elements) => {
+    if (onOpenBook && elements && elements.length) {
+      const p = pts[elements[0].index];
+      if (p?.book) onOpenBook(p.book.nr);
+    }
+  };
+
+  mountChart('chart-book-age', {
+    type: 'scatter',
+    data: {
+      datasets: [
+        {
+          label: 'Utgivelsesår vs. lesedato',
+          data: pts,
+          backgroundColor: pal.plum,
+          borderColor: pal.surface,
+          borderWidth: 1.2,
+          pointRadius: 5.5,
+          pointHoverRadius: 8,
+        },
+      ],
+    },
+    options: opts,
+  }, 'Bok-alder-tidsmaskin: lesedato mot utgivelsesår');
+}
+
+function renderLanguageJourneyChart(readBooks, scoped, pal) {
+  const dated = readBooks.filter((b) => b.dateRead && b.editionLanguage && b.editionLanguage !== 'Ukjent');
+  setEmptyState('chart-lang-journey-card', dated.length < 3, 'Trenger minst 3 daterte leste bøker med utgavespråk.');
+  if (dated.length < 3) return;
+
+  const years = [...new Set(dated.map((b) => b.dateRead.slice(0, 4)))].sort();
+  const langCounts = new Map();
+  for (const b of dated) {
+    const l = b.editionLanguage.split('/')[0].trim();
+    langCounts.set(l, (langCounts.get(l) || 0) + 1);
+  }
+  const topLangs = [...langCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map((e) => e[0]);
+  const colors = [pal.accent, pal.terra, pal.gold, pal.slate];
+
+  mountChart('chart-lang-journey', {
+    type: 'bar',
+    data: {
+      labels: years,
+      datasets: topLangs.map((lang, idx) => ({
+        label: lang,
+        data: years.map((yr) => dated.filter((b) => b.dateRead.startsWith(yr) && b.editionLanguage.startsWith(lang)).length),
+        backgroundColor: colors[idx % colors.length],
+        borderRadius: 4,
+      })),
+    },
+    options: baseChartOptions(pal, { stacked: true }),
+  }, 'Språkreise per år for leste utgaver');
+
+  const passportEl = document.getElementById('editorial-lang-passport');
+  if (passportEl) {
+    const origMap = new Map();
+    for (const b of scoped) {
+      const ol = (b.originalLanguage || '').trim();
+      if (!ol || ol === 'Ukjent') continue;
+      if (!origMap.has(ol)) origMap.set(ol, { lang: ol, total: 0, read: 0 });
+      const e = origMap.get(ol);
+      e.total++;
+      if (b.isRead) e.read++;
+    }
+    const stamps = [...origMap.values()].filter((x) => x.total >= 3).sort((a, b) => b.total - a.total).slice(0, 8);
+    passportEl.innerHTML = stamps
+      .map((s) => `<span class="passport-chip"><strong>${escapeHtml(s.lang)}</strong> ${s.read}/${s.total}</span>`)
+      .join('');
+  }
+}
+
+function renderReadingRhythmPanel(readBooks) {
+  const el = document.getElementById('editorial-reading-rhythm');
+  if (!el) return;
+  const allEvs = [];
+  for (const b of readBooks) {
+    for (const ev of b.readingEvents || []) {
+      allEvs.push({ ...ev, title: b.editionTitle || b.originalTitle });
+    }
+  }
+  allEvs.sort((a, b) => a.startDate.localeCompare(b.startDate));
+  if (allEvs.length < 2) {
+    el.innerHTML = '<p class="chart-empty">Logg minst 2 leseperioder for å se leserytme og pauser.</p>';
+    return;
+  }
+
+  let longestGap = 0;
+  let longestGapInfo = '';
+  let overlaps = 0;
+  for (let i = 1; i < allEvs.length; i++) {
+    const prevEnd = Date.parse(`${allEvs[i - 1].endDate}T00:00:00Z`);
+    const curStart = Date.parse(`${allEvs[i].startDate}T00:00:00Z`);
+    const gap = Math.round((curStart - prevEnd) / 86400000) - 1;
+    if (gap < 0) overlaps++;
+    if (gap > longestGap) {
+      longestGap = gap;
+      longestGapInfo = `${allEvs[i - 1].endDate} → ${allEvs[i].startDate}`;
+    }
+  }
+
+  const recent = allEvs.slice(-6).reverse();
+  el.innerHTML = `
+    <div class="rhythm-kpis">
+      <div class="rhythm-kpi"><strong>${allEvs.length}</strong><span>Registrerte perioder</span></div>
+      <div class="rhythm-kpi"><strong>${overlaps}</strong><span>Parallelle lesinger</span></div>
+      <div class="rhythm-kpi"><strong>${longestGap} d</strong><span>Lengste pause (${escapeHtml(longestGapInfo || '–')})</span></div>
+    </div>
+    <div class="rhythm-strip">
+      ${recent
+        .map(
+          (ev) => `<div class="rhythm-row">
+            <span class="rhythm-row__title">${escapeHtml(ev.title)}</span>
+            <span class="rhythm-row__dates">${ev.startDate} → ${ev.endDate} (${ev.days} d)</span>
+          </div>`
+        )
+        .join('')}
+    </div>`;
 }
 
 function escapeHtml(s) {

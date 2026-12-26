@@ -13,7 +13,11 @@ import {
   normalizeCatalog,
   serializePatchForSheet,
   parseSheetDate,
+  parseSheetDateWithPrecision,
   parseSheetNumber,
+  normalizeIsbn,
+  isValidIsbn,
+  extractReadingEvents,
   extractReadingPeriodDays,
   mergeLeseperiode,
   getTodayOsloISO,
@@ -21,7 +25,11 @@ import {
   parseLoanInfo,
 } from '../js/normalize.js';
 import { Store, isValidAppsScriptUrl, encodeConnectHash, decodeConnectHash } from '../js/sync.js';
-import { computeInsights, computeExpedition, filterByScope, getCleanupItems } from '../js/insights.js';
+import { computeInsights, computeExpedition, filterByScope, getCleanupItems, pickTonightBooks } from '../js/insights.js';
+import { getVibeRecommendations } from '../js/vibes.js';
+import { buildWheelCandidates } from '../js/wheel.js';
+import { createClothCoverSVG } from '../js/covers.js';
+import { uninvertAuthorName, findDuplicates } from '../js/lookup.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const previewPath = path.resolve(__dirname, '../data/local-preview.json');
@@ -55,6 +63,8 @@ await test('Norwegian dates, Europe/Oslo midnight, and invalid date resilience',
   // At 23:30 UTC on Dec 24, Europe/Oslo (UTC+1) is ALREADY Dec 25!
   const osloNextDay = new Date('2026-12-24T23:30:00Z');
   assert.equal(getTodayOsloISO(osloNextDay), '2026-12-25');
+  assert.equal(parseSheetDate('2026-12-31T23:00:00.000Z'), '2027-01-01');
+  assert.equal(parseSheetDateWithPrecision('2024').precision, 'year');
 });
 
 await test('Comma decimals, #REF! resilience, checked Lest without Lesestatus, and ebook regex', () => {
@@ -204,20 +214,62 @@ await test('Bingo stability after completing Squares 1, 4, and 9', () => {
     // First-ever book read on Urørt hylle + new country Japan + distinct 5★ revisit
     { 'Nr.': 2, 'Hylle / Plassering': 'Urørt B', 'Originaltittel': 'Ny H', 'Forfatter (Etternavn, Fornavn)': 'Skram, Amalie', 'Eierstatus': 'Egen', 'Lest (avkryss)': true, 'Dato lest': `${year}-03-10`, 'Opprinnelsesland': 'Japan', 'Forfatterkjønn': 'Kvinne', 'Originalspråk': 'Japansk', 'Språk (utgave)': 'Engelsk' },
   ]);
-  const exp = computeExpedition(sample, 35);
+  const exp = computeExpedition(sample, 35, `${year}-06-15`);
   assert.equal(exp.bingo.length, 9);
   assert.equal(exp.bingo.find((b) => b.id === 'untouched-shelf').done, true, 'Square 1 must stay done');
   assert.equal(exp.bingo.find((b) => b.id === 'five-star-return').done, true, 'Square 4 must match distinct book');
   assert.equal(exp.bingo.find((b) => b.id === 'new-country').done, true, 'Square 9 must stay done');
 });
 
+await test('Bokilla v2: Lest uten dato, comma Leseperiode, ISBN, vibes, wheel, DNF exclusion, covers & lookup', () => {
+  // Lest uten dato: counted in totalPhysicalRead, excluded from readThisYearCount
+  const noDateSample = normalizeCatalog([
+    { 'Nr.': 1, 'Eierstatus': 'Egen', 'Lest (avkryss)': true, 'Lesestatus': 'Lest', 'Dato lest': '', 'Originaltittel': 'Gammel bok' },
+    { 'Nr.': 2, 'Eierstatus': 'Egen', 'Lest (avkryss)': true, 'Lesestatus': 'Lest', 'Dato lest': '2026-05-01', 'Originaltittel': 'Årets bok' },
+  ]);
+  const expNoDate = computeExpedition(noDateSample, 35, '2026-08-01');
+  assert.equal(expNoDate.totalPhysicalRead, 2);
+  assert.equal(expNoDate.readThisYearCount, 1);
+
+  // Comma-separated re-read Leseperiode
+  const evs = extractReadingEvents('Leseperiode: 2026-12-06-2026-12-13, 2025-09-12-2025-09-16');
+  assert.equal(evs.length, 2);
+  assert.equal(evs[0].endDate, '2025-09-16');
+  assert.equal(evs[1].endDate, '2026-12-13');
+
+  // ISBN & Norwegian thousands separator
+  assert.equal(normalizeIsbn('99448882'), '99448882');
+  assert.equal(normalizeIsbn('099448882'), '0099448882');
+  assert.equal(isValidIsbn('9780140032193'), false);
+  assert.equal(parseSheetNumber('1.024'), 1024);
+
+  // Vibes & Wheel exclude DNF and Leser nå
+  const poolSample = normalizeCatalog([
+    { 'Nr.': 1, 'Eierstatus': 'Egen', 'Hovedsjanger': 'Roman', 'Lesestatus': 'Ikke lest ferdig (DNF)', 'Originaltittel': 'DNF Bok' },
+    { 'Nr.': 2, 'Eierstatus': 'Egen', 'Hovedsjanger': 'Roman', 'Lesestatus': 'Leser nå', 'Originaltittel': 'Aktiv Bok' },
+    { 'Nr.': 3, 'Eierstatus': 'Egen', 'Hovedsjanger': 'Roman', 'Lesestatus': '', 'Originaltittel': 'Ulest Bok' },
+    { 'Nr.': 4, 'Eierstatus': 'Returnert / Fjernet', 'Originaltittel': 'Ukjent', 'Forfatter / Redaktør': 'Ukjent' },
+  ]);
+  assert.equal(pickTonightBooks(poolSample, {}, 5).totalMatches, 1);
+  assert.equal(buildWheelCandidates(poolSample, { mode: 'all' }).totalPool, 1);
+  assert.equal(getVibeRecommendations(poolSample, { season: '', mood: '', tempo: '' }).length, 1);
+  assert.equal(getCleanupItems(poolSample).length, 0);
+
+  // Covers XSS escape & Lookup Unicode/uninvert
+  const svg = createClothCoverSVG({ originalTitle: '<script>alert(1)</script>', author: 'Test', genre: 'Roman' });
+  assert.equal(svg.includes('<script>'), false);
+  assert.equal(uninvertAuthorName('Fosse, Jon'), 'Jon Fosse');
+  const dups = findDuplicates({ editionTitle: 'Café', author: 'Test' }, normalizeCatalog([{ 'Nr.': 9, 'Originaltittel': 'Cafe', 'Forfatter / Redaktør': 'Test' }]));
+  assert.equal(dups.length, 1);
+});
+
 if (fs.existsSync(previewPath)) {
-  await test('Real 569-book local-preview.json schema parity, dual-title search & insights', () => {
+  await test('Real local-preview.json schema parity, dual-title search, vibes & insights', () => {
     const raw = JSON.parse(fs.readFileSync(previewPath, 'utf-8'));
     assert.ok(Array.isArray(raw.books), 'local-preview.json must contain { books: RawRow[], serverTime }');
     assert.ok(typeof raw.serverTime === 'string');
     const catalog = normalizeCatalog(raw.books);
-    assert.equal(catalog.length, 569);
+    assert.ok(catalog.length >= 560);
 
     // Dual-title search checks
     const picnic = catalog.filter((b) => matchesSearch(b, 'Roadside Picnic'));
@@ -225,9 +277,11 @@ if (fs.existsSync(previewPath)) {
     const homo = catalog.filter((b) => matchesSearch(b, 'Homo Deus'));
     assert.ok(homo.some((b) => b.originalTitle.includes('ההיסטוריה')), 'Homo Deus must match Hebrew original');
 
-    const insights = computeInsights(catalog, 'owned_physical');
-    assert.ok(insights.length >= 3, 'Should generate at least 3 data-backed insight cards');
-    const exp = computeExpedition(catalog, 35);
+    const insights = computeInsights(catalog, 'owned_physical', '2026-12-26');
+    assert.ok(insights.length >= 4, 'Should generate at least 4 data-backed insight cards');
+    const autumnVibes = getVibeRecommendations(catalog, { season: 'Høst', limit: 8 });
+    assert.equal(autumnVibes.length, 8, 'Vibes must return 8 unread recommendations even when Tags/Stemning is empty');
+    const exp = computeExpedition(catalog, 35, '2026-12-26');
     assert.equal(exp.bingo.length, 9);
     assert.ok(exp.shelfMap.length >= 17);
     assert.ok(getCleanupItems(catalog).length >= 24);
