@@ -588,6 +588,30 @@ export function pickTonightBooks(books, filters = {}, count = 3) {
 }
 
 /**
+ * Detects whether columns W:AD have been misaligned relative to A:V by a partial-column sort in Google Sheets.
+ */
+export function detectColumnMisalignment(books) {
+  let sameLangChecked = 0;
+  let zeroWordOverlap = 0;
+  for (const b of books) {
+    const ol = (b.originalLanguage || '').trim().toLowerCase();
+    const el = (b.editionLanguage || '').trim().toLowerCase();
+    if (!ol || !el || ol === 'ukjent' || ol !== el) continue;
+    const ot = (b.originalTitle || '').trim().toLowerCase();
+    const et = (b.editionTitle || '').trim().toLowerCase();
+    if (!ot || !et || ot === 'ukjent') continue;
+    sameLangChecked++;
+    if (ot === et) continue;
+    const w1 = new Set(ot.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => w.length >= 3));
+    const w2 = new Set(et.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => w.length >= 3));
+    if (w1.size && w2.size && ![...w1].some((w) => w2.has(w))) {
+      zeroWordOverlap++;
+    }
+  }
+  return sameLangChecked >= 20 && zeroWordOverlap / sameLangChecked > 0.15;
+}
+
+/**
  * Collects rows needing cleanup in Oppryddingskø.
  */
 export function getCleanupItems(books) {
@@ -603,6 +627,15 @@ export function getCleanupItems(books) {
     if (lowOwner === 'bibliotekeksemplar (sjekk)') reasons.push('library-check');
     if (!lowOwner || !isValidOwnerStatus(b.ownerStatus)) reasons.push('owner-status');
     if (b.isbn && !b.isbnValid) reasons.push('invalid-isbn');
+    if (
+      b.isbn &&
+      b.isbnValid &&
+      /^(9780|9781|[01]\d{8}[\dX]$)/.test(b.isbn) &&
+      b.editionLanguage &&
+      !/engelsk|ukjent/i.test(b.editionLanguage)
+    ) {
+      reasons.push('isbn-lang-mismatch');
+    }
     if (!lowTitle || lowTitle === 'ukjent' || lowTitle.startsWith('[') || lowAuthor === 'ukjent' || b.authorSorted === '[Ukjent – sjekk hylle]') {
       reasons.push('incomplete');
     }

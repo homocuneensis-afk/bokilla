@@ -345,6 +345,19 @@ AUTHOR_OVERRIDES = {
     "øystein ustvedt": ("Mann", "Norge", "Norsk"),
     "per dybvig": ("Mann", "Norge", "Norsk"),
     "robin scott wilson": ("Mann", "USA", "Engelsk"),
+    "chris kraus": ("Kvinne", "USA", "Engelsk"),
+    "hafiz": ("Mann", "Iran", "Persisk"),
+    "kazuo ishiguro": ("Mann", "Storbritannia", "Engelsk"),
+    "roald dahl": ("Mann", "Storbritannia", "Engelsk"),
+    "julio cortázar": ("Mann", "Argentina", "Spansk"),
+    "sigmund freud": ("Mann", "Østerrike", "Tysk"),
+    "thomas mann": ("Mann", "Tyskland", "Tysk"),
+    "stanisław lem": ("Mann", "Polen", "Polsk"),
+    "tomasz jedrowski": ("Mann", "Storbritannia", "Engelsk"),
+    "angelo tijssens": ("Mann", "Belgia", "Nederlandsk"),
+    "alejandro jodorowsky": ("Mann", "Chile", "Spansk"),
+    "mircea eliade": ("Mann", "Romania", "Fransk"),
+    "marguerite yourcenar": ("Kvinne", "Frankrike", "Fransk"),
 }
 
 # Known non-Latin -> Edition title fallback for key catalog books
@@ -504,22 +517,23 @@ def detect_latin_language_hint(title: str) -> str | None:
     if not title:
         return None
     low = f" {title.lower()} "
-    if re.search(r"[łńśźżąćęó]", title.lower()):
+    # Note: exclude 'ó' (also Spanish/Icelandic) and bare 'ä/ö' (also German) to prevent false positives
+    if re.search(r"[łńśźżąćę]", title.lower()):
         return "Polsk"
     if re.search(r"[őű]", title.lower()):
         return "Ungarsk"
-    if any(w in low for w in (" der ", " die ", " das ", " und ", " ein ", " eine ", " des ", " vom ", " zur ", " über ")):
-        return "Tysk"
-    if any(w in low for w in (" le ", " la ", " les ", " du ", " des ", " une ", " l'", " d'", " à ", " et ", " dans ", " pour ")):
-        return "Fransk"
-    if any(w in low for w in (" il ", " lo ", " gli ", " della ", " dello ", " dei ", " nel ", " nella ", " degli ", " un' ", " che ")):
+    if re.search(r"[ðþ]", title.lower()):
+        return "Islandsk"
+    if re.search(r"[æø]", title.lower()):
+        return "Norsk"
+    if any(w in low for w in (" il ", " lo ", " gli ", " della ", " dello ", " dei ", " nel ", " nella ", " degli ", " dall'", " dell'", " sull'")):
         return "Italiensk"
+    if any(w in low for w in (" der ", " die ", " das ", " und ", " ein ", " eine ", " vom ", " zur ", " über ")):
+        return "Tysk"
+    if any(w in low for w in (" les ", " une ", " dans ", " pour ", " avec ", " sur ")):
+        return "Fransk"
     if any(w in low for w in (" el ", " los ", " las ", " del ", " una ", " por ")):
         return "Spansk"
-    if re.search(r"[æøå]", title.lower()):
-        return "Norsk"
-    if re.search(r"[äö]", title.lower()) and not re.search(r"[üß]", title.lower()):
-        return "Svensk"
     return None
 
 
@@ -824,6 +838,9 @@ def enrich_authors(rows: list[dict[str, Any]], cache: dict[str, Any]) -> None:
         name = clean_author_for_search(a, s)
         if not name or "ukjent" in name.lower():
             return k, None
+        # Only infer Norway from NB.no when the author name itself contains æ/ø/å (avoids tagging translated foreign authors as Norwegian)
+        if not re.search(r"[æøåÆØÅ]", name):
+            return k, None
         q = urllib.parse.quote(name)
         data = http_get_json(f"https://api.nb.no/catalog/v1/items?q={q}&filter=mediatype:b%C3%B8ker&size=2")
         if data and data.get("_embedded", {}).get("items"):
@@ -898,23 +915,35 @@ def lookup_book_metadata(row: dict[str, Any], author_info: dict[str, str], cache
         result["editionTitle"] = ed_t
         result["originalLanguage"] = ol_lang
 
-    # 2. Original language baseline
+    # 2. Original language baseline: prefer non-Latin script, then known author language, then strict title hint
     if not result["originalLanguage"]:
         scr = detect_script_language(orig_title)
         lat = detect_latin_language_hint(orig_title)
         a_lang = author_info.get("lang", "")
-        if scr:
+        if scr and "/" not in orig_title:
             result["originalLanguage"] = scr
-        elif lat:
-            result["originalLanguage"] = lat
         elif a_lang:
             result["originalLanguage"] = a_lang
+        elif lat:
+            result["originalLanguage"] = lat
         elif edition_lang and "/" not in edition_lang and edition_lang.lower() != "ukjent":
             result["originalLanguage"] = edition_lang
 
     search_author = clean_author_for_search(author_raw, author_sorted)
     if is_anthology(author_raw, author_sorted) or is_unknown_author(author_raw, author_sorted):
         search_author = ""
+
+    # Reject mismatched English ISBNs (9780/9781 or leading 0/1 ISBN-10) on non-English editions
+    if isbn and edition_lang and "engelsk" not in edition_lang.lower():
+        if isbn.startswith(("9780", "9781")) or (len(isbn) == 10 and isbn[0] in ("0", "1")):
+            isbn = ""
+
+    def _titles_overlap(t1: str, t2: str) -> bool:
+        w1 = {w for w in normalize_book_title_for_compare(t1).split() if len(w) >= 3 and w not in ("mfl", "utvalg")}
+        w2 = {w for w in normalize_book_title_for_compare(t2).split() if len(w) >= 3 and w not in ("mfl", "utvalg")}
+        if not w1 or not w2:
+            return normalize_book_title_for_compare(t1) == normalize_book_title_for_compare(t2)
+        return len(w1 & w2) >= max(1, min(len(w1), len(w2)))
 
     candidate_covers: list[str] = []
     pages_found: int | None = None
@@ -954,8 +983,8 @@ def lookup_book_metadata(row: dict[str, Any], author_info: dict[str, str], cache
                 if img.get("thumbnail"):
                     candidate_covers.append(img["thumbnail"])
 
-    # 4. Nasjonalbiblioteket (NB.no) for Norwegian editions (or missing pages/cover)
-    nb_needed = ("norsk" in edition_lang.lower()) or (not pages_found and not isbn)
+    # 4. Nasjonalbiblioteket (NB.no) ONLY for Norwegian editions (never pollute non-Norwegian editions!)
+    nb_needed = "norsk" in edition_lang.lower()
     if nb_needed and search_author and not detect_script_language(orig_title):
         nb_q = urllib.parse.quote(f"{orig_title} {search_author}".strip())
         if isbn:
@@ -971,40 +1000,51 @@ def lookup_book_metadata(row: dict[str, Any], author_info: dict[str, str], cache
                     (l.get("code") or l.get("language") or "" if isinstance(l, dict) else str(l)).lower()
                     for l in (meta.get("languages") or [])
                 ]
-                if "norsk" in edition_lang.lower() and not ("nob" in langs or "nno" in langs):
+                if not ("nob" in langs or "nno" in langs):
                     continue
-                if not edition_title_found and "norsk" in edition_lang.lower() and low_t not in KNOWN_EDITION_TITLES:
-                    if result["originalLanguage"].lower() != "norsk":
-                        nb_title = (meta.get("title") or "").split(" : ")[0].strip()
-                        if nb_title and len(nb_title) <= 100:
-                            edition_title_found = nb_title
+                nb_title = (meta.get("title") or "").split(" : ")[0].strip()
+                # Require title match when original is already Norwegian (prevents matching offprints/other works)
+                if result["originalLanguage"].lower() == "norsk" and nb_title and not _titles_overlap(orig_title, nb_title):
+                    continue
                 if not pages_found and meta.get("pageCount"):
                     try:
                         p = int(meta["pageCount"])
-                        if 8 <= p <= 3000:
+                        if 45 <= p <= 3000:
                             pages_found = p
                     except Exception:
                         pass
+                if not pages_found:
+                    continue
+                if not edition_title_found and low_t not in KNOWN_EDITION_TITLES and result["originalLanguage"].lower() != "norsk":
+                    if nb_title and len(nb_title) <= 100:
+                        edition_title_found = nb_title
                 thumb = it.get("_links", {}).get("thumbnail_custom", {}).get("href")
                 if thumb:
                     thumb = thumb.replace("{width}", "320").replace("{height}", "480")
                     candidate_covers.append(thumb)
                 break
 
-    # 5. Open Library Search fallback for pages, cover, and translated edition title
+    # 5. Open Library Search fallback for pages, cover, and translated edition title (with explicit fields & title match)
     if not pages_found or not candidate_covers:
         q_title = result["editionTitle"] if low_t in KNOWN_EDITION_TITLES else orig_title
         if detect_script_language(q_title):
             q_title = ""
         if q_title and search_author:
-            qs = urllib.parse.urlencode({"title": q_title, "author": search_author, "limit": 3})
+            qs = urllib.parse.urlencode({
+                "title": q_title,
+                "author": search_author,
+                "limit": 4,
+                "fields": "title,author_name,number_of_pages_median,cover_i,isbn",
+            })
             ol_s = http_get_json(f"https://openlibrary.org/search.json?{qs}")
             if ol_s and ol_s.get("docs"):
                 for doc in ol_s["docs"]:
+                    if not _titles_overlap(q_title, doc.get("title") or ""):
+                        continue
                     if not pages_found and doc.get("number_of_pages_median"):
                         try:
                             p = int(doc["number_of_pages_median"])
-                            if 8 <= p <= 3000:
+                            if 40 <= p <= 3000:
                                 pages_found = p
                         except Exception:
                             pass
@@ -1096,6 +1136,7 @@ def main() -> None:
     parser.add_argument("--cache", required=True, help="Path to persistent JSON cache")
     parser.add_argument("--batch-out", required=True, help="Path to write gsheets mutate batch JSON")
     parser.add_argument("--preview-out", required=True, help="Path to write local-preview.json")
+    parser.add_argument("--live-csv", default="", help="Mandatory live exported CSV to verify/align row order by Nr. before generating batch writes")
     parser.add_argument("--limit", type=int, default=0, help="Optional row limit for quick test runs")
     args = parser.parse_args()
 
@@ -1160,6 +1201,26 @@ def main() -> None:
         preview_books.append(clean_row)
 
     last_row = rows[-1]["_sheet_row"]
+    if args.live_csv:
+        import csv as _csv
+        with open(args.live_csv, "r", encoding="utf-8") as lfp:
+            live_reader = list(_csv.reader(lfp))
+        nr_idx = [h.strip() for h in live_reader[0]].index("Nr.")
+        res_by_nr = {str(r["Nr."]).strip(): book_results[r["_sheet_row"]] for r in rows}
+        aligned_batch = []
+        for l_idx, l_row in enumerate(live_reader[1:], start=2):
+            if not any(x.strip() for x in l_row):
+                continue
+            l_nr = l_row[nr_idx].strip()
+            if l_nr not in res_by_nr:
+                raise RuntimeError(f"Row alignment safety abort: live row {l_idx} has Nr.={l_nr} not found in input!")
+            r_res = res_by_nr[l_nr]
+            aligned_batch.append([
+                r_res["editionTitle"], r_res["originalLanguage"], r_res["gender"],
+                r_res["country"], r_res["pages"], r_res["coverUrl"],
+            ])
+        batch_data = aligned_batch
+        last_row = len(batch_data) + 1
     os.makedirs(os.path.dirname(os.path.abspath(args.batch_out)), exist_ok=True)
     with open(args.batch_out, "w", encoding="utf-8") as fp:
         json.dump(

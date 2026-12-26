@@ -21,6 +21,7 @@ import {
   computeExpedition,
   pickTonightBooks,
   getCleanupItems,
+  detectColumnMisalignment,
 } from './insights.js';
 import { renderInsightsVisuals } from './charts.js';
 import {
@@ -247,10 +248,16 @@ function populateDynamicFacets() {
   if (tabCount) tabCount.textContent = String(cleanupCount);
 }
 
+let warnedMisalignment = false;
 function renderAll(reason = 'update', meta = {}) {
   updateSyncUI();
   if (reason === 'status') return;
   if (reason === 'sync' && store.lastSyncChangedCount === 0 && store.books.length > 0) return;
+
+  if (!warnedMisalignment && detectColumnMisalignment(store.books)) {
+    warnedMisalignment = true;
+    showToast('Advarsel: Kolonnene W:AD i Google Sheets ser ut til å være forskjøvet etter en delvis sortering. Bruk filteret over hele A:AD!', 'error');
+  }
 
   if (meta && meta.oldNr !== undefined && state.activeBookNr === meta.oldNr && meta.newNr !== undefined) {
     state.activeBookNr = meta.newNr;
@@ -945,6 +952,7 @@ function renderCleanupQueue() {
     'library-check': 'Bibliotekeksemplar (sjekk)',
     'owner-status': 'Ukjent / mangler eierstatus',
     'invalid-isbn': 'Ugyldig ISBN',
+    'isbn-lang-mismatch': 'Engelsk ISBN på ikke-engelsk utgave',
     'incomplete': 'Mangler tittel / forfatter',
   };
 

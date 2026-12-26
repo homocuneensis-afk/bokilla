@@ -75,7 +75,40 @@ function onOpen() {
     .createMenu('Bokilla')
     .addItem('Vis / Generer nøkkel', 'setupBokillaToken')
     .addItem('Roter nøkkel (lag ny)', 'rotateBokillaToken')
+    .addSeparator()
+    .addItem('Sikre filter over alle kolonner (A:AD)', 'repairFilterWidth')
     .addToUi();
+  ensureFullWidthFilter_(getSheet_());
+}
+
+function repairFilterWidth() {
+  const sheet = getSheet_();
+  ensureFullWidthFilter_(sheet);
+  SpreadsheetApp.getUi().alert('Filter oppdatert', 'Filteret dekker nå alle kolonner og rader i Bokkatalog, slik at sortering alltid flytter hele raden samlet.', SpreadsheetApp.getUi().ButtonSet.OK);
+}
+
+/**
+ * Ensures the sheet's BasicFilter always spans ALL columns (A..lastCol) and all rows,
+ * preventing partial-column sorts (e.g. A:V sorted while W:AD stays frozen).
+ */
+function ensureFullWidthFilter_(sheet) {
+  try {
+    if (!sheet) return;
+    const lastCol = sheet.getLastColumn();
+    const maxRow = sheet.getMaxRows();
+    if (lastCol < 1 || maxRow < 2) return;
+    const existing = sheet.getFilter();
+    if (existing) {
+      const r = existing.getRange();
+      if (r.getColumn() === 1 && r.getNumColumns() >= lastCol && r.getNumRows() >= sheet.getLastRow()) {
+        return;
+      }
+      existing.remove();
+    }
+    sheet.getRange(1, 1, maxRow, lastCol).createFilter();
+  } catch (err) {
+    // Ignore if called from read-only or restricted trigger context
+  }
 }
 
 function setupBokillaToken() {
@@ -439,6 +472,7 @@ function handleAddBook_(body) {
     }
 
     copyInfoFormulaIfNeeded_(sheet, map, targetRow);
+    ensureFullWidthFilter_(sheet);
     SpreadsheetApp.flush();
 
     const freshValues = sheet.getRange(targetRow, 1, 1, headers.length).getValues()[0];
@@ -658,6 +692,7 @@ function onEdit(e) {
   if (!lock.tryLock(8000)) return;
 
   try {
+    ensureFullWidthFilter_(sheet);
     const { map } = getHeaderMap_(sheet);
     const nrCol = map[HEADER_NR];
     const readCol = map[HEADER_READ_CHECK];

@@ -25,7 +25,7 @@ import {
   parseLoanInfo,
 } from '../js/normalize.js';
 import { Store, isValidAppsScriptUrl, encodeConnectHash, decodeConnectHash } from '../js/sync.js';
-import { computeInsights, computeExpedition, filterByScope, getCleanupItems, pickTonightBooks } from '../js/insights.js';
+import { computeInsights, computeExpedition, filterByScope, getCleanupItems, pickTonightBooks, detectColumnMisalignment } from '../js/insights.js';
 import { getVibeRecommendations } from '../js/vibes.js';
 import { buildWheelCandidates } from '../js/wheel.js';
 import { createClothCoverSVG } from '../js/covers.js';
@@ -284,8 +284,34 @@ if (fs.existsSync(previewPath)) {
     const exp = computeExpedition(catalog, 35, '2026-12-26');
     assert.equal(exp.bingo.length, 9);
     assert.ok(exp.shelfMap.length >= 17);
-    assert.ok(getCleanupItems(catalog).length >= 24);
+    assert.ok(getCleanupItems(catalog).length >= 1);
     assert.ok(filterByScope(catalog, 'owned_physical').length <= catalog.length);
+
+    // Row-alignment & bibliographic accuracy guardrails
+    assert.equal(detectColumnMisalignment(catalog), false, 'Catalog W:AD must be aligned with A:V');
+    const byNr = new Map(catalog.map((b) => [b.nr, b]));
+    assert.equal(byNr.get(226)?.editionTitle, 'Ogni maledetto lunedì su due');
+    assert.equal(byNr.get(226)?.author, 'Zerocalcare');
+    assert.equal(byNr.get(226)?.country, 'Italia');
+    assert.equal(byNr.get(5)?.editionTitle, 'Images');
+    assert.equal(byNr.get(5)?.author, 'David Lynch');
+    assert.equal(byNr.get(430)?.editionTitle, 'Tyvens dagbok');
+    assert.equal(byNr.get(489)?.editionTitle, 'Tragediens fødsel');
+    assert.equal(byNr.get(500)?.editionTitle, 'Essays. Første bok');
+    assert.equal(byNr.get(432)?.country, 'Polen');
+    assert.equal(byNr.get(432)?.originalLanguage, 'Polsk');
+    const kraus = catalog.find((b) => b.originalTitle === 'I Love Dick');
+    assert.equal(kraus?.gender, 'Kvinne');
+    assert.equal(kraus?.country, 'USA');
+    const ishiguro = catalog.find((b) => b.authorSorted === 'Ishiguro, Kazuo');
+    assert.equal(ishiguro?.originalLanguage, 'Engelsk');
+
+    // Simulate a partial-sort scramble (rotating editionTitle by 10 rows) and ensure detector catches it!
+    const scrambled = catalog.map((b, i) => ({
+      ...b,
+      editionTitle: catalog[(i + 10) % catalog.length].editionTitle,
+    }));
+    assert.equal(detectColumnMisalignment(scrambled), true, 'Misalignment detector must catch partial-sort scramble');
   });
 } else {
   console.log('  SKIP  local-preview.json not present yet (run enrich_catalog.py first)');

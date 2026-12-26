@@ -23,6 +23,22 @@ const COUNTRY_MAP = {
   'Kingdom of France': 'Frankrike', 'Kingdom of Prussia': 'Tyskland',
   'Duchy of Saxe-Weimar-Eisenach': 'Tyskland', 'Electorate of Saxony': 'Tyskland',
   'Kingdom of Württemberg': 'Tyskland', 'Republic of Florence': 'Italia',
+  Chile: 'Chile', Argentina: 'Argentina', Romania: 'Romania', Iran: 'Iran',
+  Brazil: 'Brasil', Mexico: 'Mexico', Czechia: 'Tsjekkia', 'Czech Republic': 'Tsjekkia',
+  Portugal: 'Portugal', Finland: 'Finland',
+};
+const AUTHOR_WIKIDATA_OVERRIDES = {
+  'chris kraus': { gender: 'Kvinne', country: 'USA', originalLanguage: 'Engelsk' },
+  'hafiz': { gender: 'Mann', country: 'Iran', originalLanguage: 'Persisk' },
+  'hafez': { gender: 'Mann', country: 'Iran', originalLanguage: 'Persisk' },
+  'kazuo ishiguro': { gender: 'Mann', country: 'Storbritannia', originalLanguage: 'Engelsk' },
+  'roald dahl': { gender: 'Mann', country: 'Storbritannia', originalLanguage: 'Engelsk' },
+  'julio cortázar': { gender: 'Mann', country: 'Argentina', originalLanguage: 'Spansk' },
+  'sigmund freud': { gender: 'Mann', country: 'Østerrike', originalLanguage: 'Tysk' },
+  'thomas mann': { gender: 'Mann', country: 'Tyskland', originalLanguage: 'Tysk' },
+  'stanisław lem': { gender: 'Mann', country: 'Polen', originalLanguage: 'Polsk' },
+  'stanislaw lem': { gender: 'Mann', country: 'Polen', originalLanguage: 'Polsk' },
+  'zerocalcare': { gender: 'Mann', country: 'Italia', originalLanguage: 'Italiensk' },
 };
 const LANG_MAP = {
   eng: 'Engelsk', en: 'Engelsk', nob: 'Norsk', nno: 'Norsk', nor: 'Norsk', no: 'Norsk',
@@ -67,7 +83,10 @@ async function fetchJsonSafe(url, timeoutMs = 7000) {
 
 export async function lookupAuthorWikidata(name) {
   if (!name || name.length < 2) return { gender: '', country: '', originalLanguage: '' };
-  const q = encodeURIComponent(uninvertAuthorName(name));
+  const cleanName = uninvertAuthorName(name);
+  const ov = AUTHOR_WIKIDATA_OVERRIDES[cleanName.toLowerCase()];
+  if (ov) return { ...ov };
+  const q = encodeURIComponent(cleanName);
   const searchRes = await fetchJsonSafe(
     `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${q}&language=en&limit=4&type=item&format=json&origin=*`
   );
