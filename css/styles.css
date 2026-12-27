@@ -989,3 +989,55 @@ body.modal-open {
   flex-wrap: wrap;
   gap: 8px;
 }
+
+/* ===== TV / Storskjerm-visning (Cast) ===== */
+.tv-exit-btn {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 90;
+  box-shadow: var(--shadow-md);
+}
+html[data-tv-mode="true"] .sidebar,
+html[data-tv-mode="true"] .bottom-nav,
+html[data-tv-mode="true"] .onboarding-card,
+html[data-tv-mode="true"] .preview-banner,
+html[data-tv-mode="true"] .offline-banner,
+html[data-tv-mode="true"] .quick-search,
+html[data-tv-mode="true"] #btn-install-pwa {
+  display: none !important;
+}
+html[data-tv-mode="true"] .app-shell {
+  grid-template-columns: 1fr;
+}
+html[data-tv-mode="true"] .main-area {
+  max-width: 1520px;
+  margin: 0 auto;
+  width: 100%;
+  padding-bottom: 72px;
+}
+html[data-tv-mode="true"] .view {
+  padding: 22px 28px;
+}
+html[data-tv-mode="true"] .page-heading {
+  font-size: clamp(1.8rem, 2.8vw, 2.4rem);
+}
+html[data-tv-mode="true"] .kpi-card__val {
+  font-size: 2rem;
+}
+html[data-tv-mode="true"] .chart-box {
+  height: 310px;
+}
+.cast-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+.cast-step-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}

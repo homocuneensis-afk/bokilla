@@ -5,6 +5,7 @@
  */
 
 import { filterByScope, getShelfStats, getTopAuthorsStats } from './insights.js';
+import { formatMoodLabel, formatTempoLabel } from './normalize.js';
 
 const chartRegistry = new Map();
 
@@ -545,11 +546,11 @@ function renderMoodTempoMatrix(scoped, onFilterMoodTempo) {
   el.innerHTML = `
     <div class="matrix-grid">
       <div class="matrix-head"></div>
-      ${tempos.map((t) => `<div class="matrix-head">${tempoLabel[t]}</div>`).join('')}
+      ${tempos.map((t) => `<div class="matrix-head">${formatTempoLabel(t)}</div>`).join('')}
       ${topMoods
         .map(
           (m, ri) => `
-          <div class="matrix-label">${escapeHtml(m)}</div>
+          <div class="matrix-label">${escapeHtml(formatMoodLabel(m))}</div>
           ${tempos
             .map((t, ci) => {
               const c = grid[ri][ci];
@@ -675,7 +676,7 @@ function renderBookAgeChart(readBooks, pal, onOpenBook) {
       label: `${b.editionTitle || b.originalTitle} (${b.year}, lest ${b.dateRead})`,
       book: b,
     }));
-  setEmptyState('chart-age-card', pts.length < 3, 'Trenger minst 3 daterte bøker med utgivelsesår for å vise tidsmaskin.');
+  setEmptyState('chart-age-card', pts.length < 3, 'Trenger minst 3 daterte bøker med utgivelsesår for å vise grafen.');
   if (pts.length < 3) return;
 
   const opts = baseChartOptions(pal);
@@ -707,7 +708,7 @@ function renderBookAgeChart(readBooks, pal, onOpenBook) {
       ],
     },
     options: opts,
-  }, 'Bok-alder-tidsmaskin: lesedato mot utgivelsesår');
+  }, 'Lesedato mot utgivelsesår');
 }
 
 function renderLanguageJourneyChart(readBooks, scoped, pal) {
@@ -736,7 +737,7 @@ function renderLanguageJourneyChart(readBooks, scoped, pal) {
       })),
     },
     options: baseChartOptions(pal, { stacked: true }),
-  }, 'Språkreise per år for leste utgaver');
+  }, 'Leste språk per år');
 
   const passportEl = document.getElementById('editorial-lang-passport');
   if (passportEl) {

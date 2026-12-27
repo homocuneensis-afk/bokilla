@@ -1,11 +1,12 @@
 {
-  "name": "Bokilla — Boksalong & Lesekompass",
+  "name": "Bokilla — Vår bokhylle",
   "short_name": "Bokilla",
-  "description": "Innsikt, leselyst og ekspedisjoner for ditt eget bibliotek, synkronisert med Google Sheets.",
+  "description": "Oversikt, statistikk og leseforslag for vår felles bokhylle, koblet til Google Sheets.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
+  "prefer_related_applications": false,
   "background_color": "#F7F4EC",
   "theme_color": "#186B52",
   "lang": "nb-NO",
@@ -21,6 +22,12 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
+    },
+    {
+      "src": "./assets/icon-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
     },
     {
       "src": "./assets/icon-maskable-512.png",

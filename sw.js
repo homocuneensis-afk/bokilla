@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'bokilla-shell-v9';
+const CACHE_VERSION = 'bokilla-shell-v10';
 const RUNTIME_CACHE = 'bokilla-cdn-v1';
 
 const SHELL_FILES = [
@@ -10,6 +10,7 @@ const SHELL_FILES = [
   './assets/icon-180.png',
   './assets/icon-192.png',
   './assets/icon-512.png',
+  './assets/icon-maskable-192.png',
   './assets/icon-maskable-512.png',
   './js/normalize.js',
   './js/covers.js',
@@ -88,7 +89,7 @@ self.addEventListener('fetch', (event) => {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
-          const fetchReq = isNavOrManifest ? new Request(request, { cache: 'no-cache' }) : request;
+          const fetchReq = isNavOrManifest ? new Request(request, { cache: 'no-store' }) : request;
           const resp = await fetch(fetchReq, { signal: ctrl.signal });
           clearTimeout(timer);
           if (resp && resp.ok) {

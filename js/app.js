@@ -16,6 +16,8 @@ import {
   isReadingNow,
   isPausedReading,
   isRereading,
+  formatMoodLabel,
+  formatTempoLabel,
   projectCatalogForProfile,
   PRESET_MOODS,
   PRESET_TEMPOS,
@@ -41,11 +43,13 @@ import {
 import { getCurrentSeason, getVibeRecommendations } from './vibes.js';
 import { BookWheel, buildWheelCandidates } from './wheel.js';
 
+const APP_VERSION = 'v3.2 (build 10)';
+
 const VIEW_TITLES = {
-  salon: 'Salongen',
-  insights: 'Innsikt & Ekspedisjon',
-  library: 'Biblioteket',
-  register: 'Registrer & Rydd',
+  salon: 'Hjem',
+  insights: 'Statistikk & mål',
+  library: 'Bokhylla',
+  register: 'Legg til & rydd',
 };
 
 const UI_STATE_KEY = 'bokilla_ui_state_v1';
@@ -151,18 +155,63 @@ async function triggerInstallPwa() {
 }
 async function clearAppCacheAndReload() {
   try {
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister().catch(() => {})));
+    }
     if ('caches' in window) {
       const keys = await caches.keys();
       await Promise.all(keys.filter((k) => k.startsWith('bokilla-')).map((k) => caches.delete(k)));
     }
-    if ('serviceWorker' in navigator) {
-      const regs = await navigator.serviceWorker.getRegistrations();
-      await Promise.all(regs.map((r) => r.update().catch(() => {})));
-    }
+    sessionStorage.removeItem('bokilla_healed_v10');
   } catch {
     // ignore
   }
-  window.location.reload();
+  window.location.replace(`${window.location.pathname}?fresh=${Date.now()}`);
+}
+
+function setTvMode(on) {
+  const active = Boolean(on);
+  if (active) {
+    document.documentElement.dataset.tvMode = 'true';
+    document.documentElement.requestFullscreen?.().catch(() => {});
+    window.screen?.orientation?.lock?.('landscape').catch(() => {});
+  } else {
+    delete document.documentElement.dataset.tvMode;
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    }
+    window.screen?.orientation?.unlock?.();
+  }
+  const exitBtn = document.getElementById('btn-exit-tv');
+  if (exitBtn) exitBtn.hidden = !active;
+}
+
+function openCastModal() {
+  const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  const isTv = document.documentElement.dataset.tvMode === 'true';
+  openModal('Vis på TV / storskjerm', (body) => {
+    body.innerHTML = `
+      <div class="cast-steps">
+        <p class="muted">Google Cast støtter ikke å åpne vanlige nettsider direkte uten egen TV-app, men speiling er allerede innebygd både på PC og mobil. Med <strong>storskjerm-visning</strong> skjules menyer og søkefelt slik at bøker, grafer og lykkehjul ser ryddige ut på TV-en.</p>
+        <div class="cast-step-card">
+          <strong>${isMobile ? 'På mobil (Android / iPhone)' : 'På PC (Chrome / Edge)'}</strong>
+          <p class="muted" style="margin-top:4px">
+            ${isMobile
+              ? 'Dra ned hurtigmenyen på mobilen og velg <strong>Skjermcast</strong> / <strong>Smart View</strong> (eller AirPlay på iPhone), velg TV-en din og snu mobilen på tvers.'
+              : 'Trykk <strong>⋮ → Lagre og del → Cast…</strong> øverst til høyre i Chrome og velg TV-en eller Chromecast-enheten din.'}
+          </p>
+        </div>
+        <div class="form-actions" style="justify-content:flex-start">
+          <button type="button" class="btn btn--primary" id="btn-toggle-tv">${isTv ? 'Avslutt storskjerm-visning' : '📺 Start storskjerm-visning (fullskjerm)'}</button>
+        </div>
+      </div>
+    `;
+    body.querySelector('#btn-toggle-tv').addEventListener('click', () => {
+      setTvMode(!isTv);
+      closeModal();
+    });
+  });
 }
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
@@ -325,9 +374,9 @@ function updateProfileUI() {
     btn.setAttribute('aria-pressed', String(on));
   });
   const eyebrow = document.getElementById('salon-eyebrow');
-  if (eyebrow) eyebrow.textContent = `${PROFILES[active].fullName} · Felles boksalong`;
+  if (eyebrow) eyebrow.textContent = `${PROFILES[active].fullName} · Felles bokhylle`;
   const partnerChip = document.getElementById('chip-tonight-partner');
-  if (partnerChip) partnerChip.textContent = `${PROFILES[partner].shortName} sine favoritter ★`;
+  if (partnerChip) partnerChip.textContent = `${PROFILES[partner].shortName}s favoritter ★`;
   const wheelOpt = document.getElementById('wheel-opt-partner');
   if (wheelOpt) wheelOpt.textContent = `Anbefalt av ${PROFILES[partner].shortName} (4–5 ★)`;
 }
@@ -376,7 +425,7 @@ function renderSalon() {
   const exp = computeExpedition(books, store.getAnnualGoal());
   const summary = document.getElementById('salon-summary');
   if (summary) {
-    summary.textContent = `${exp.totalPhysicalRead} av ${exp.totalPhysicalOwned} egne fysiske bøker er lest — ${exp.untouchedShelvesCount} hyller venter fortsatt på sin første leser.`;
+    summary.textContent = `${exp.totalPhysicalRead} av ${exp.totalPhysicalOwned} fysiske bøker er lest — ${exp.untouchedShelvesCount} hyller har ingen leste bøker ennå.`;
   }
 
   const kpis = document.getElementById('hero-kpis');
@@ -398,7 +447,7 @@ function renderSalon() {
   if (rnList) {
     rnList.innerHTML = '';
     if (!readingNow.length && !pausedBooks.length) {
-      rnList.innerHTML = `<div class="panel-card"><p class="muted">Du holder ikke på med noen bok akkurat nå. Start en bok fra <strong>Lesebordet</strong> eller <strong>Oppdagelser</strong> nedenfor.</p></div>`;
+      rnList.innerHTML = `<div class="panel-card"><p class="muted">Ingen aktive bøker akkurat nå. Start en bok fra <strong>Lesebordet</strong> eller forslagene nedenfor.</p></div>`;
     } else {
       for (const b of readingNow) {
         const card = document.createElement('article');
@@ -604,7 +653,7 @@ function renderTonightPicks({ redraw = false } = {}) {
   }
 
   const countEl = document.getElementById('tonight-count');
-  if (countEl) countEl.textContent = `${allMatching.totalMatches} uleste bøker på hyllene dine matcher valgte filtre.`;
+  if (countEl) countEl.textContent = `${allMatching.totalMatches} uleste bøker passer valget.`;
   const wrap = document.getElementById('tonight-picks');
   if (!wrap) return;
   wrap.innerHTML = '';
@@ -650,8 +699,8 @@ function renderVibesSection() {
   if (meta) {
     const explicitCount = recs.filter((r) => r.vibe.isExplicit).length;
     meta.textContent = recs.length
-      ? `Viser ${recs.length} forslag (${explicitCount} med egne tags, ${recs.length - explicitCount} automatisk profilert ut fra sjanger/undertema/smak).`
-      : 'Ingen uleste bøker matchet denne kombinasjonen.';
+      ? `${recs.length} forslag (${explicitCount} med egne stikkord, ${recs.length - explicitCount} valgt fra sjanger og tema).`
+      : 'Ingen uleste bøker passet med disse valgene.';
   }
 
   const list = document.getElementById('vibes-list');
@@ -666,7 +715,7 @@ function renderVibesSection() {
     body.innerHTML = `
       <button type="button" class="pick-card__title btn-link">${esc(getDisplayTitle(book))}</button>
       <div class="muted" style="font-size:0.78rem">${esc(book.author || book.authorSorted)}</div>
-      <div class="muted" style="font-size:0.74rem">${esc(reason)} ${vibe.isExplicit ? '· 🏷️ Egen tag' : '· ✨ Auto'}</div>
+      <div class="muted" style="font-size:0.74rem">${esc(reason)}${vibe.isExplicit ? ' · Egne stikkord' : ''}</div>
       <div style="margin-top:auto;display:flex;gap:6px;padding-top:6px">
         <button type="button" class="btn btn--primary btn--sm" data-a="start">Start</button>
         <button type="button" class="btn btn--ghost btn--sm" data-a="table">${book.onReadingTable ? 'Ta av bordet' : '+ Bord'}</button>
@@ -715,7 +764,7 @@ function showWheelWinner(book) {
   row.appendChild(createCoverElement(book, { size: 'sm' }));
   const info = document.createElement('div');
   info.innerHTML = `
-    <p class="eyebrow">Hjulet landet på</p>
+    <p class="eyebrow">Valgt bok</p>
     <h4>${esc(getDisplayTitle(book))}</h4>
     <p class="muted" style="font-size:0.84rem">${esc(book.author || book.authorSorted)}</p>
     <p class="muted" style="font-size:0.78rem">${esc(book.shelf || 'Ukjent hylle')}${book.pages ? ` · ${book.pages} s.` : ''}</p>
@@ -726,7 +775,7 @@ function showWheelWinner(book) {
   const acts = document.createElement('div');
   acts.className = 'wheel-winner__actions';
   acts.innerHTML = `
-    <button type="button" class="btn btn--primary btn--sm" data-w="start">Begynn å lese nå</button>
+    <button type="button" class="btn btn--primary btn--sm" data-w="start">Start lesing</button>
     <button type="button" class="btn btn--secondary btn--sm" data-w="open">Åpne detaljer</button>
     <button type="button" class="btn btn--ghost btn--sm" data-w="again">Spinn på nytt</button>
   `;
@@ -787,12 +836,12 @@ function renderInsightsView() {
       </div>
       <div>
         <div class="goal-stat__val">${exp.ownShelfPct}%</div>
-        <div class="goal-stat__lbl">Lest fra egne fysiske hyller i ${exp.currentYear}</div>
+        <div class="goal-stat__lbl">Andel fra egne hyller i ${exp.currentYear}</div>
         <div class="goal-bar"><span style="width:${exp.ownShelfPct}%"></span></div>
       </div>
       <div>
         <div class="goal-stat__val">${exp.totalPhysicalRead} / ${exp.totalPhysicalOwned}</div>
-        <div class="goal-stat__lbl">Totalt utforsket i hyllene (${ownedPct}%)</div>
+        <div class="goal-stat__lbl">Lest av egne hyller (${ownedPct}%)</div>
         <div class="goal-bar"><span style="width:${ownedPct}%"></span></div>
       </div>
       <div style="text-align:right">
@@ -1006,8 +1055,8 @@ function renderActiveFilterChips() {
     chips.push({ key: 'decade', label: state.filters.decade === 'pre1870' ? 'Før 1870' : `${state.filters.decade}-årene` });
   }
   if (state.filters.origLang) chips.push({ key: 'origLang', label: `Original: ${state.filters.origLang}` });
-  if (state.filters.mood) chips.push({ key: 'mood', label: `Stemning: ${state.filters.mood}` });
-  if (state.filters.tempo) chips.push({ key: 'tempo', label: `Tempo: ${state.filters.tempo}` });
+  if (state.filters.mood) chips.push({ key: 'mood', label: `Stemning: ${formatMoodLabel(state.filters.mood)}` });
+  if (state.filters.tempo) chips.push({ key: 'tempo', label: `Tempo: ${formatTempoLabel(state.filters.tempo)}` });
   if (state.search) chips.push({ key: 'search', label: `Søk: "${state.search}"` });
 
   wrap.innerHTML = '';
@@ -1435,13 +1484,13 @@ function openFinishModal(book) {
         <div class="span-2">
           <small class="muted"><strong>Stemning</strong></small>
           <div class="filter-chips" id="finish-moods" style="margin-top:6px">
-            ${allMoods.map((m) => `<button type="button" class="chip ${selectedMoods.has(m) ? 'is-active' : ''}" data-m="${esc(m)}" aria-pressed="${selectedMoods.has(m)}">${esc(m)}</button>`).join('')}
+            ${allMoods.map((m) => `<button type="button" class="chip ${selectedMoods.has(m) ? 'is-active' : ''}" data-m="${esc(m)}" aria-pressed="${selectedMoods.has(m)}">${esc(formatMoodLabel(m))}</button>`).join('')}
           </div>
         </div>
         <div class="span-2">
           <small class="muted"><strong>Tempo</strong></small>
           <div class="filter-chips" id="finish-tempos" style="margin-top:6px">
-            ${PRESET_TEMPOS.map((t) => `<button type="button" class="chip ${selectedTempo === t ? 'is-active' : ''}" data-t="${t}" aria-pressed="${selectedTempo === t}">${t}</button>`).join('')}
+            ${PRESET_TEMPOS.map((t) => `<button type="button" class="chip ${selectedTempo === t ? 'is-active' : ''}" data-t="${t}" aria-pressed="${selectedTempo === t}">${esc(formatTempoLabel(t))}</button>`).join('')}
           </div>
         </div>
         <label class="span-2">Egne tags (kommaseparert, f.eks. høst, klassiker)
@@ -1851,7 +1900,7 @@ function openEditModal(book) {
 function openBingoModal(sq) {
   openModal(`Hylle-bingo: ${sq.title}`, (body) => {
     if (sq.done && sq.matchedReadBook) {
-      body.innerHTML = `<p><strong>Fullført!</strong> Du låste opp denne ruten med <em>${esc(getDisplayTitle(sq.matchedReadBook))}</em> (${esc(sq.matchedReadBook.dateRead || '')}).</p>`;
+      body.innerHTML = `<p><strong>Fullført med</strong> <em>${esc(getDisplayTitle(sq.matchedReadBook))}</em>${sq.matchedReadBook.dateRead ? ` (${esc(sq.matchedReadBook.dateRead)})` : ''}.</p>`;
     } else {
       body.innerHTML = `<p class="muted">${esc(sq.description)} — ${sq.candidateBooks.length} uleste bøker i hyllene dine matcher:</p>`;
     }
@@ -1928,18 +1977,30 @@ function openSettingsModal() {
 
     const pwaSec = body.querySelector('#pwa-section');
     if (pwaSec) {
-      if (isStandalonePwa()) {
-        pwaSec.innerHTML = '<strong>✓ Mobil-app (PWA)</strong><span class="muted">Bokilla kjører allerede som installert app på denne enheten.</span><div class="pwa-status-box__actions"><button type="button" class="btn btn--ghost btn--sm" id="btn-reset-cache">Tøm app-cache &amp; oppdater</button></div>';
-      } else if (deferredInstallPrompt) {
-        pwaSec.innerHTML = '<strong>Mobil-app (PWA)</strong><span class="muted">Klar til å installeres som egen app uten nettleserfelt.</span><div class="pwa-status-box__actions"><button type="button" class="btn btn--primary btn--sm" id="btn-settings-install">📲 Installer Bokilla som app</button><button type="button" class="btn btn--ghost btn--sm" id="btn-reset-cache">Tøm app-cache &amp; oppdater</button></div>';
-        pwaSec.querySelector('#btn-settings-install')?.addEventListener('click', async () => {
-          await triggerInstallPwa();
-          closeModal();
-        });
-      } else {
-        pwaSec.innerHTML = '<strong>Mobil-app (PWA)</strong><span class="muted">Hvis Chrome viser «This app cannot be installed», pass på at du åpner siden i en <strong>vanlig Chrome-fane</strong> (ikke Inkognito og ikke inne i QR-skannerens forhåndsvisningsvindu). Trykk deretter <strong>⋮ → Legg til på startsiden / Installer app</strong>.</span><div class="pwa-status-box__actions"><button type="button" class="btn btn--ghost btn--sm" id="btn-reset-cache">Tøm app-cache &amp; oppdater</button></div>';
-      }
-      pwaSec.querySelector('#btn-reset-cache')?.addEventListener('click', () => clearAppCacheAndReload());
+      const renderPwaBox = async () => {
+        const swCtrl = Boolean(navigator.serviceWorker?.controller);
+        let manifestOk = false;
+        try {
+          const mr = await fetch('./manifest.webmanifest', { cache: 'no-store' });
+          manifestOk = mr.ok;
+        } catch {
+          manifestOk = false;
+        }
+        const statusLine = `Versjon: ${APP_VERSION} · Manifest: ${manifestOk ? 'OK' : 'feil'} · Offline-motor: ${swCtrl ? 'aktiv' : 'laster'}`;
+        if (isStandalonePwa()) {
+          pwaSec.innerHTML = `<strong>✓ Mobil-app (PWA)</strong><span class="muted">${esc(statusLine)}</span><span class="muted">Bokilla kjører allerede som installert app på denne enheten.</span><div class="pwa-status-box__actions"><button type="button" class="btn btn--ghost btn--sm" id="btn-reset-cache">Tving full oppdatering</button></div>`;
+        } else if (deferredInstallPrompt) {
+          pwaSec.innerHTML = `<strong>Mobil-app (PWA)</strong><span class="muted">${esc(statusLine)}</span><span class="muted">Klar til å installeres som egen app uten nettleserfelt.</span><div class="pwa-status-box__actions"><button type="button" class="btn btn--primary btn--sm" id="btn-settings-install">📲 Installer Bokilla som app</button><button type="button" class="btn btn--ghost btn--sm" id="btn-reset-cache">Tving full oppdatering</button></div>`;
+          pwaSec.querySelector('#btn-settings-install')?.addEventListener('click', async () => {
+            await triggerInstallPwa();
+            closeModal();
+          });
+        } else {
+          pwaSec.innerHTML = `<strong>Mobil-app (PWA)</strong><span class="muted">${esc(statusLine)}</span><span class="muted">Hvis Chrome ikke viser installasjonsknappen ennå, trykk <strong>Tving full oppdatering</strong> nedenfor, og åpne siden i en vanlig Chrome-fane (ikke Inkognito eller inne i en annen app).</span><div class="pwa-status-box__actions"><button type="button" class="btn btn--secondary btn--sm" id="btn-reset-cache">Tving full oppdatering</button></div>`;
+        }
+        pwaSec.querySelector('#btn-reset-cache')?.addEventListener('click', () => clearAppCacheAndReload());
+      };
+      renderPwaBox();
     }
 
     const qrSec = body.querySelector('#qr-section');
@@ -2261,6 +2322,7 @@ function wireEvents() {
     } else if (e.key === 'Escape') {
       if (!document.getElementById('modal-backdrop').hidden) closeModal();
       else if (!document.getElementById('drawer-backdrop').hidden) closeDrawer();
+      else if (document.documentElement.dataset.tvMode === 'true') setTvMode(false);
     }
   });
 
@@ -2355,6 +2417,14 @@ function wireEvents() {
   for (const id of ['btn-settings', 'btn-settings-mobile', 'btn-onboarding-settings', 'btn-preview-connect']) {
     document.getElementById(id)?.addEventListener('click', openSettingsModal);
   }
+  document.getElementById('btn-tv-mode')?.addEventListener('click', openCastModal);
+  document.getElementById('btn-tv-mobile')?.addEventListener('click', openCastModal);
+  document.getElementById('btn-exit-tv')?.addEventListener('click', () => setTvMode(false));
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && document.documentElement.dataset.tvMode === 'true') {
+      setTvMode(false);
+    }
+  });
 
   document.getElementById('btn-close-drawer').addEventListener('click', () => closeDrawer());
   document.getElementById('drawer-backdrop').addEventListener('click', (e) => {
@@ -2382,6 +2452,29 @@ function wireEvents() {
 }
 
 async function boot() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if ((params.has('oppdater') || params.has('fresh')) && !sessionStorage.getItem('bokilla_healed_v10')) {
+      sessionStorage.setItem('bokilla_healed_v10', '1');
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister().catch(() => {})));
+      }
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.filter((k) => k.startsWith('bokilla-')).map((k) => caches.delete(k)));
+      }
+      params.delete('oppdater');
+      params.delete('fresh');
+      const qs = params.toString();
+      const cleanUrl = window.location.pathname + (qs ? `?${qs}` : '') + window.location.hash;
+      window.location.replace(cleanUrl);
+      return;
+    }
+  } catch {
+    // ignore
+  }
+
   loadUiState();
   applyTheme(store.config.theme);
   wireEvents();
@@ -2397,7 +2490,9 @@ async function boot() {
         onClick: () => { reloading = true; window.location.reload(); },
       });
     });
-    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+    navigator.serviceWorker.register('./sw.js', { scope: './' })
+      .then((reg) => reg.update().catch(() => {}))
+      .catch(() => {});
   }
 
   updateInstallButtonUI();

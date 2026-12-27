@@ -166,12 +166,12 @@ export function computeInsights(allBooks, scope = 'owned_physical', todayISO = g
       if (recs.length) {
         cards.push({
           id: 'seasonal-gender',
-          badge: 'Sesongmønster',
+          badge: 'Årstid',
           title:
             pct >= basePctR
-              ? `${top.label} leste du ekstra mange kvinnelige forfattere`
-              : `${top.label} dominerte mannlige stemmer lesningen din`,
-          body: `${pct}% av bøkene med kjent kjønn du leste ${top.label.toLowerCase()} (${top.female} av ${top.total}) var av kvinner — mot ${basePctR}% i lesehistorikken din (${ownedFemalePct}% ${scopeNoun}).`,
+              ? `${top.label} leste du spesielt mye av kvinnelige forfattere`
+              : `${top.label} leste du nesten bare mannlige forfattere`,
+          body: `${top.female} av ${top.total} bøker med kjent kjønn du leste ${top.label.toLowerCase()} (${pct}%) var skrevet av kvinner, mot ${basePctR}% ellers (${ownedFemalePct}% ${scopeNoun}).`,
           metric: `${pct}%`,
           metricLabel: 'andel kvinner',
           recommendations: recs,
@@ -216,11 +216,11 @@ export function computeInsights(allBooks, scope = 'owned_physical', todayISO = g
     );
     cards.push({
       id: 'liked-authors-waiting',
-      badge: isRatedMode ? 'Skjulte favoritter' : 'Kjente stemmer',
+      badge: isRatedMode ? 'Favorittforfattere' : 'Lest før',
       title: isRatedMode
-        ? `${authorPool.length} forfattere du liker venter fortsatt i hylla`
-        : `${authorPool.length} forfattere du har lest venter fortsatt i hylla`,
-      body: `Du har allerede ${totalWaitingBooks} uleste bøker fra disse forfatterne (bl.a. ${topNames}). Perfekt for et trygt gjenbesøk.`,
+        ? `Uleste bøker av ${authorPool.length} forfattere du liker godt`
+        : `Mer ulest av ${authorPool.length} forfattere du har lest før`,
+      body: `Det står ${totalWaitingBooks} uleste bøker i hylla fra blant annet ${topNames}.`,
       metric: `${authorPool.length}`,
       metricLabel: 'forfattere med ulest',
       recommendations: recs,
@@ -237,9 +237,9 @@ export function computeInsights(allBooks, scope = 'owned_physical', todayISO = g
     if (recs.length) {
       cards.push({
         id: 'sleeping-shelves',
-        badge: 'Uutforsket rom',
-        title: `${untouched.length} ${untouched.length === 1 ? 'hylle er' : 'hyller er'} fortsatt helt urørt${untouched.length === 1 ? '' : 'e'}`,
-        body: `«${biggest.shelf}» har ${biggest.total} bøker og 0% lest. Å plukke bare én herfra låser opp en helt ny del av biblioteket ditt.`,
+        badge: 'Urørte hyller',
+        title: `${untouched.length} ${untouched.length === 1 ? 'hylle har' : 'hyller har'} ingen leste bøker ennå`,
+        body: `I «${biggest.shelf}» står det ${biggest.total} bøker uten at noen av dem er lest ennå.`,
         metric: `${untouched.length}`,
         metricLabel: 'urørte hyller',
         recommendations: recs,
@@ -267,9 +267,9 @@ export function computeInsights(allBooks, scope = 'owned_physical', todayISO = g
     if (recs.length) {
       cards.push({
         id: 'country-blindspot',
-        badge: 'Blindspor på kartet',
-        title: `${bs.country} står sterkt i hylla, men leses sjelden`,
-        body: `Du har ${bs.total} bøker av forfattere fra ${bs.country} ${scopeNoun}, ${readPhrase}. Kanskje en av disse bør på lesebordet?`,
+        badge: 'Lite lest land',
+        title: `Mange bøker fra ${bs.country}, men få er lest`,
+        body: `Det står ${bs.total} bøker fra ${bs.country} ${scopeNoun}, ${readPhrase}.`,
         metric: `${bs.read}/${bs.total}`,
         metricLabel: bs.country,
         recommendations: recs,
@@ -291,9 +291,9 @@ export function computeInsights(allBooks, scope = 'owned_physical', todayISO = g
     if (recs.length) {
       cards.push({
         id: 'translation-bridge',
-        badge: 'Oversettelsesbroen',
-        title: `${rdPct}% av det du leser er oversatt litteratur`,
-        body: `${owPct}% av bøkene ${scopeNoun} er oversatt fra et annet originalspråk. Her er noen uleste oversettelser som venter.`,
+        badge: 'Oversettelser',
+        title: `${rdPct}% av bøkene du har lest er oversatt`,
+        body: `${owPct}% av bøkene ${scopeNoun} er oversatt fra et annet originalspråk. Her er noen uleste oversettelser fra hylla.`,
         metric: `${rdPct}%`,
         metricLabel: 'oversatt (lest)',
         recommendations: recs,
@@ -314,9 +314,9 @@ export function computeInsights(allBooks, scope = 'owned_physical', todayISO = g
     if (recs.length) {
       cards.push({
         id: 'reading-pace',
-        badge: 'Leserytme & lengde',
-        title: `Median lesetid per bok er ${medianDays} ${medianDays === 1 ? 'dag' : 'dager'}`,
-        body: `Basert på ${withDuration.length} registrerte leseperioder. Vil du ha en rask seier i helgen? Du har ${shortUnread.length} uleste bøker (60–220 s.) med kjent sidetall.`,
+        badge: 'Lesetid & korte bøker',
+        title: `Du bruker vanligvis rundt ${medianDays} ${medianDays === 1 ? 'dag' : 'dager'} på en bok`,
+        body: `Median fra ${withDuration.length} leste bøker med start- og sluttdato. Lyst på en kortere bok? Du har ${shortUnread.length} uleste mellom 60 og 220 sider.`,
         metric: `${medianDays} d`,
         metricLabel: 'median lesetid',
         recommendations: recs,
@@ -330,8 +330,8 @@ export function computeInsights(allBooks, scope = 'owned_physical', todayISO = g
     cards.push({
       id: 'paused-pickup',
       badge: 'På pause',
-      title: `${pausedBooks.length} ${pausedBooks.length === 1 ? 'bok venter' : 'bøker venter'} på å bli plukket opp igjen`,
-      body: 'Du har satt lesing på pause. Kanskje tiden er inne for å fullføre eller avslutte dem?',
+      title: `${pausedBooks.length} ${pausedBooks.length === 1 ? 'bok står' : 'bøker står'} på pause`,
+      body: 'Bøker du har begynt på og lagt på vent.',
       metric: `${pausedBooks.length}`,
       metricLabel: 'på pause',
       recommendations: pausedBooks.slice(0, 4),
@@ -366,11 +366,11 @@ export function computeInsights(allBooks, scope = 'owned_physical', todayISO = g
     if (recs.length) {
       cards.push({
         id: 'five-star-dna',
-        badge: '5★-DNA',
-        title: 'Bøker i hylla som ligner mest på dine 5★-favoritter',
-        body: `Matchet mot sjanger, originalspråk og undertema i de ${fiveStar.length} bøkene du ga 5 stjerner.`,
+        badge: 'Dine femmere',
+        title: 'Uleste bøker som ligner på dem du har gitt 5 ★',
+        body: `Valgt ut fra sjanger, språk og tema på de ${fiveStar.length} bøkene du har gitt toppkarakter.`,
         metric: `${fiveStar.length}★`,
-        metricLabel: 'DNA-profil',
+        metricLabel: '5 ★-bøker',
         recommendations: recs,
       });
     }
@@ -385,13 +385,13 @@ export function computeInsights(allBooks, scope = 'owned_physical', todayISO = g
     const shelfMonths = biggestUnreadShelf ? Math.max(1, Math.round((biggestUnreadShelf.unread / annualPace) * 12)) : 0;
     cards.push({
       id: 'tbr-runway',
-      badge: 'TBR-rullebane',
-      title: `Du har lesestoff for ca. ${yearsLeft} år i eget bibliotek`,
+      badge: 'Leselager',
+      title: `Uleste bøker i hylla holder i rundt ${yearsLeft} år`,
       body: biggestUnreadShelf
-        ? `Med ~${annualPace} bøker i året tar det rundt ${shelfMonths} måneder bare å lese gjennom «${biggestUnreadShelf.shelf}» (${biggestUnreadShelf.unread} uleste).`
-        : `${ownedUnread.length} uleste bøker venter ${scopeNoun}.`,
+        ? `Med rundt ${annualPace} bøker i året tar bare «${biggestUnreadShelf.shelf}» (${biggestUnreadShelf.unread} uleste) omtrent ${shelfMonths} måneder.`
+        : `${ownedUnread.length} uleste bøker står klare ${scopeNoun}.`,
       metric: `${yearsLeft} år`,
-      metricLabel: 'lesereserve',
+      metricLabel: 'i eget tempo',
       recommendations: biggestUnreadShelf ? pickDiverseBooks(biggestUnreadShelf.unreadBooks.filter(isSuggestionEligible), usedNrs, 4, `${weekSeed}-tbr`) : [],
     });
   }
@@ -408,11 +408,11 @@ export function computeInsights(allBooks, scope = 'owned_physical', todayISO = g
     if (recs.length) {
       cards.push({
         id: 'partner-favorites',
-        badge: 'Anbefalt hjemmefra',
-        title: `${partnerName} har allerede lest ${partnerReadUnread.length} bøker i hylla som venter på deg`,
+        badge: `Lest av ${partnerName}`,
+        title: `${partnerName} har lest ${partnerReadUnread.length} bøker i hylla som du har til gode`,
         body: highRated.length >= 3
-          ? `${highRated.length} av dem fikk 4–5 ★ fra ${partnerName}. Kanskje en av disse bør være neste bok dere kan snakke om?`
-          : `Her er noen av bøkene ${partnerName} allerede har lest fra hyllene deres.`,
+          ? `${highRated.length} av dem fikk 4–5 ★ fra ${partnerName}.`
+          : `Her er noen av bøkene ${partnerName} allerede har lest.`,
         metric: `${highRated.length || partnerReadUnread.length}`,
         metricLabel: highRated.length ? `${partnerName} 4–5★` : `${partnerName} lest`,
         recommendations: recs,
@@ -606,15 +606,15 @@ export function computeExpedition(allBooks, annualGoal = 35, todayISO = getToday
   );
 
   const bingo = [
-    { id: 'untouched-shelf', title: 'Urørt hylle', description: 'Les den aller første boka fra en urørt hylle', done: Boolean(sq1Match), matchedReadBook: sq1Match || null, candidateBooks: sq1Candidates },
-    { id: 'female-voice', title: 'Kvinnelig stemme', description: 'Les en bok av en kvinnelig forfatter', done: Boolean(sq2Match), matchedReadBook: sq2Match || null, candidateBooks: sq2Candidates },
-    { id: 'translated', title: 'Oversatt bok', description: 'Les en bok oversatt fra et annet originalspråk', done: Boolean(sq3Match), matchedReadBook: sq3Match || null, candidateBooks: sq3Candidates },
-    { id: 'five-star-return', title: '5★-gjenbesøk', description: 'Les en ny bok av en forfatter du ga 5★', done: Boolean(sq4Match), matchedReadBook: sq4Match || null, candidateBooks: sq4Candidates },
-    { id: 'short-book', title: 'Kort perle', description: 'Les en bok under 200 sider', done: Boolean(sq5Match), matchedReadBook: sq5Match || null, candidateBooks: sq5Candidates },
-    { id: 'time-capsule', title: 'Tidskapsel', description: 'Les en bok utgitt før 1960', done: Boolean(sq6Match), matchedReadBook: sq6Match || null, candidateBooks: sq6Candidates },
-    { id: 'non-english-ed', title: 'Annet utgavespråk', description: 'Les en utgave på norsk, italiensk eller annet ikke-engelsk språk', done: Boolean(sq7Match), matchedReadBook: sq7Match || null, candidateBooks: sq7Candidates },
-    { id: 'nonfiction-phil', title: 'Sakprosa & filosofi', description: 'Les en bok i Sakprosa eller Filosofi & teori', done: Boolean(sq8Match), matchedReadBook: sq8Match || null, candidateBooks: sq8Candidates },
-    { id: 'new-country', title: 'Nytt land', description: 'Les første bok noensinne fra et nytt opprinnelsesland', done: Boolean(sq9Match), matchedReadBook: sq9Match || null, candidateBooks: sq9Candidates },
+    { id: 'untouched-shelf', title: 'Urørt hylle', description: 'Les første bok fra en hylle uten leste bøker', done: Boolean(sq1Match), matchedReadBook: sq1Match || null, candidateBooks: sq1Candidates },
+    { id: 'female-voice', title: 'Kvinnelig forfatter', description: 'Les en bok av en kvinnelig forfatter', done: Boolean(sq2Match), matchedReadBook: sq2Match || null, candidateBooks: sq2Candidates },
+    { id: 'translated', title: 'Oversatt', description: 'Les en bok oversatt fra et annet språk', done: Boolean(sq3Match), matchedReadBook: sq3Match || null, candidateBooks: sq3Candidates },
+    { id: 'five-star-return', title: 'Mer fra en favoritt', description: 'Les en ny bok av en forfatter du har gitt 5 ★', done: Boolean(sq4Match), matchedReadBook: sq4Match || null, candidateBooks: sq4Candidates },
+    { id: 'short-book', title: 'Under 200 sider', description: 'Les en bok på under 200 sider', done: Boolean(sq5Match), matchedReadBook: sq5Match || null, candidateBooks: sq5Candidates },
+    { id: 'time-capsule', title: 'Utgitt før 1960', description: 'Les en bok utgitt før 1960', done: Boolean(sq6Match), matchedReadBook: sq6Match || null, candidateBooks: sq6Candidates },
+    { id: 'non-english-ed', title: 'Ikke på engelsk', description: 'Les en bok på norsk, italiensk eller et annet ikke-engelsk språk', done: Boolean(sq7Match), matchedReadBook: sq7Match || null, candidateBooks: sq7Candidates },
+    { id: 'nonfiction-phil', title: 'Sakprosa eller filosofi', description: 'Les en bok innen sakprosa eller filosofi', done: Boolean(sq8Match), matchedReadBook: sq8Match || null, candidateBooks: sq8Candidates },
+    { id: 'new-country', title: 'Nytt land', description: 'Les din første bok fra et nytt land', done: Boolean(sq9Match), matchedReadBook: sq9Match || null, candidateBooks: sq9Candidates },
   ];
 
   const completedBingoCount = bingo.filter((c) => c.done).length;

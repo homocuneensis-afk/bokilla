@@ -29,6 +29,8 @@ import {
   isReadingNow,
   isPausedReading,
   isRereading,
+  formatMoodLabel,
+  formatTempoLabel,
 } from '../js/normalize.js';
 import { Store, isValidAppsScriptUrl, encodeConnectHash, decodeConnectHash } from '../js/sync.js';
 import { computeInsights, computeExpedition, computeHouseholdComparison, filterByScope, getCleanupItems, pickTonightBooks, detectColumnMisalignment } from '../js/insights.js';
@@ -540,6 +542,12 @@ await test('Re-reading lifecycle: Lest tidligere + Leser nå / På pause / Leseb
   assert.equal(store.books[0].readCount, 1);
   assert.equal(store.books[0].dateRead, '2024-05-10');
   assert.equal(store.books[0].rating, 5);
+
+  // 7. Norwegian mood/tempo display labels preserve underlying English tags
+  assert.equal(formatMoodLabel('dark'), 'Mørk');
+  assert.equal(formatMoodLabel('reflective'), 'Ettertenksom');
+  assert.equal(formatTempoLabel('slow'), 'Rolig');
+  assert.equal(formatTempoLabel('fast'), 'Rask');
 });
 
 if (fs.existsSync(previewPath)) {

@@ -85,6 +85,35 @@ export const PRESET_MOODS = [
 
 export const PRESET_TEMPOS = ['slow', 'medium', 'fast'];
 
+export const MOOD_LABELS = {
+  dark: 'Mørk',
+  mysterious: 'Mystisk',
+  reflective: 'Ettertenksom',
+  emotional: 'Følelsesladet',
+  funny: 'Morsom',
+  hopeful: 'Håpefull',
+  sad: 'Trist',
+  challenging: 'Krevende',
+  tense: 'Spennende',
+  informative: 'Lærerik',
+};
+
+export const TEMPO_LABELS = {
+  slow: 'Rolig',
+  medium: 'Middels',
+  fast: 'Rask',
+};
+
+export function formatMoodLabel(mood) {
+  const k = String(mood || '').trim().toLowerCase();
+  return MOOD_LABELS[k] || (mood ? String(mood) : '');
+}
+
+export function formatTempoLabel(tempo) {
+  const k = String(tempo || '').trim().toLowerCase();
+  return TEMPO_LABELS[k] || (tempo ? String(tempo) : '');
+}
+
 const NON_PHYSICAL_FORMAT_RE = /digital|e-?bo+k|kindle|pdf|epub|lydbok|audio/i;
 const SHEET_ERROR_RE = /^#(REF|N\/A|VALUE|NAME|DIV\/0|ERROR)!?$|^Err:\d+/i;
 
