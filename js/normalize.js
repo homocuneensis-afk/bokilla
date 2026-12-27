@@ -1,8 +1,38 @@
 /**
  * Bokilla – Single bidirectional schema map & tolerant normalizer for Google Sheets rows.
- * Tolerates hand-typed Norwegian dates, comma decimals, truthy checkboxes, #REF!,
- * variant format names ("ebook", "e-bok", "Kindle"), and extra unknown columns.
+ * Supports two personal reader profiles (Moumi – Thomas & Boubi – Emanuele) sharing one
+ * physical catalog, plus household loans ("Utlån") and book lifecycle ("Gitt bort").
  */
+
+export const PROFILES = {
+  moumi: { id: 'moumi', shortName: 'Moumi', fullName: 'Moumi – Thomas' },
+  boubi: { id: 'boubi', shortName: 'Boubi', fullName: 'Boubi – Emanuele' },
+};
+
+export const PROFILE_IDS = ['moumi', 'boubi'];
+
+export const READER_FIELD_HEADERS = {
+  moumi: {
+    isRead: 'Lest (avkryss)',
+    readStatus: 'Lesestatus',
+    dateStarted: 'Dato startet',
+    dateRead: 'Dato lest',
+    readCount: 'Antall ganger lest',
+    rating: 'Vurdering (★)',
+    readingNote: 'Lese-notat',
+    readingTableRaw: 'Lesebord (Moumi)',
+  },
+  boubi: {
+    isRead: 'Lest (Boubi)',
+    readStatus: 'Lesestatus (Boubi)',
+    dateStarted: 'Dato startet (Boubi)',
+    dateRead: 'Dato lest (Boubi)',
+    readCount: 'Antall ganger lest (Boubi)',
+    rating: 'Vurdering (Boubi)',
+    readingNote: 'Lese-notat (Boubi)',
+    readingTableRaw: 'Lesebord (Boubi)',
+  },
+};
 
 export const FIELD_TO_HEADER = {
   nr: 'Nr.',
@@ -35,6 +65,7 @@ export const FIELD_TO_HEADER = {
   coverUrl: 'Omslag-URL',
   dateStarted: 'Dato startet',
   rawLoanOrTable: 'Lesebord / Utlån',
+  loanRaw: 'Utlån',
 };
 
 export const READ_ONLY_FIELDS = new Set(['nr', 'infoStatus']);
@@ -90,13 +121,10 @@ export function parseSheetNumber(val) {
   }
   let s = cleanStr(val);
   if (!s) return null;
-  // Strip spaces/NBSP between digit groups (Norwegian thousands separator: "1 024")
   s = s.replace(/(\d)[\s\u00A0]+(?=\d{3}\b)/g, '$1');
-  // Treat dot-grouped thousands ("1.024", "12.345") as integer when no comma decimal is present
   if (/^-?\d{1,3}(?:\.\d{3})+$/.test(s)) {
     s = s.replace(/\./g, '');
   }
-  // Extract first number allowing Norwegian comma decimals
   const m = s.match(/-?\d+(?:[.,]\d+)?/);
   if (!m) return null;
   const n = Number(m[0].replace(',', '.'));
@@ -161,7 +189,6 @@ export function parseSheetDateWithPrecision(val) {
   const s = cleanStr(val);
   if (!s) return { date: null, precision: null };
 
-  // ISO timestamp with Z or explicit timezone offset -> convert to Europe/Oslo calendar date
   if (/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
     const dt = new Date(s);
     if (!Number.isNaN(dt.getTime())) {
@@ -169,7 +196,6 @@ export function parseSheetDateWithPrecision(val) {
     }
   }
 
-  // ISO date or local ISO timestamp
   const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s].*)?$/);
   if (iso) {
     const y = Number(iso[1]);
@@ -181,7 +207,6 @@ export function parseSheetDateWithPrecision(val) {
     return { date: null, precision: null };
   }
 
-  // Norwegian DD.MM.YYYY or DD/MM/YYYY
   const no = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
   if (no) {
     const d = Number(no[1]);
@@ -193,7 +218,6 @@ export function parseSheetDateWithPrecision(val) {
     return { date: null, precision: null };
   }
 
-  // Year-only fallback
   const yr = s.match(/^(\d{4})$/);
   if (yr) {
     const y = Number(yr[1]);
@@ -212,10 +236,6 @@ function isValidYMD(y, m, d) {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
-/**
- * Parses all reading periods from Leseperiode: ... (supports both multi-line and comma-separated pairs).
- * Returns array sorted ascending by endDate.
- */
 export function extractReadingEvents(leseNotat) {
   const s = cleanStr(leseNotat);
   if (!s) return [];
@@ -243,20 +263,12 @@ export function extractReadingEvents(leseNotat) {
   return events;
 }
 
-/**
- * Extracts reading duration in days from Leseperiode: YYYY-MM-DD-YYYY-MM-DD.
- * Uses the latest valid Leseperiode entry by endDate if multiple re-reads exist.
- */
 export function extractReadingPeriodDays(leseNotat) {
   const events = extractReadingEvents(leseNotat);
   if (!events.length) return null;
   return events[events.length - 1].days;
 }
 
-/**
- * Appends Leseperiode: <start>-<end> only when startDate exists and startDate <= endDate.
- * Preserves existing note text and any prior Leseperiode entries for re-reads.
- */
 export function mergeLeseperiode(existingNote, startDate, endDate) {
   const existing = cleanStr(existingNote);
   const s = parseSheetDate(startDate);
@@ -304,32 +316,167 @@ export function formatTagsAndMood(moods = [], tempo = null, extraTags = []) {
   return segments.join(' | ');
 }
 
-export function parseLoanInfo(rawStr, ownerStatus = '') {
-  const raw = cleanStr(rawStr);
+export function parseLoanInfo(loanRaw, ownerStatus = '', legacyRawLoanOrTable = '') {
+  const rawPrimary = cleanStr(loanRaw);
+  const rawLegacy = cleanStr(legacyRawLoanOrTable);
+  const raw = rawPrimary || rawLegacy;
   const lowOwner = cleanStr(ownerStatus).toLowerCase();
-  const onReadingTable = /^lesebord\b/i.test(raw);
+  const onReadingTable = /^lesebord\b/i.test(rawLegacy) || /^lesebord\b/i.test(rawPrimary);
   let loanedTo = null;
   let loanDate = null;
+  let loanNote = '';
 
-  const loanMatch = raw.match(/^utlånt\s*:\s*([^()]+?)(?:\s*\(([^)]+)\))?$/i);
-  if (loanMatch) {
-    loanedTo = loanMatch[1].trim();
-    loanDate = loanMatch[2] ? parseSheetDate(loanMatch[2].trim()) : null;
-  } else if (lowOwner === 'utlånt') {
-    loanedTo = raw && !onReadingTable ? raw : null;
+  const parseSegment = (str) => {
+    const m = str.match(/^(?:utlånt\s*:\s*)?([^()–-]+?)(?:\s*\(([^)]+)\))?(?:\s*[–-]\s*(.+))?$/i);
+    if (!m) return null;
+    return {
+      borrower: m[1].trim(),
+      date: m[2] ? parseSheetDate(m[2].trim()) : null,
+      note: m[3] ? m[3].trim() : '',
+    };
+  };
+
+  if (/^utlånt\s*:/i.test(raw)) {
+    const parsed = parseSegment(raw);
+    if (parsed && parsed.borrower) {
+      loanedTo = parsed.borrower;
+      loanDate = parsed.date;
+      loanNote = parsed.note;
+    }
+  } else if (lowOwner === 'utlånt' && raw && !/^lesebord\b/i.test(raw)) {
+    const parsed = parseSegment(raw);
+    if (parsed && parsed.borrower) {
+      loanedTo = parsed.borrower;
+      loanDate = parsed.date;
+      loanNote = parsed.note;
+    }
   }
 
-  return { onReadingTable, loanedTo, loanDate };
+  return { onReadingTable, loanedTo, loanDate, loanNote };
+}
+
+export function formatLoanString(borrower, dateISO = '', note = '') {
+  const b = cleanStr(borrower);
+  if (!b) return '';
+  const d = parseSheetDate(dateISO);
+  const n = cleanStr(note);
+  let out = `Utlånt: ${b}`;
+  if (d) out += ` (${d})`;
+  if (n) out += ` – ${n}`;
+  return out;
 }
 
 export function getDisplayTitle(book) {
   return book.editionTitle || book.originalTitle || 'Ukjent tittel';
 }
 
-export function normalizeBook(raw, fallbackIdx = 0) {
+export function isGivenAway(book) {
+  return cleanStr(book?.ownerStatus).toLowerCase() === 'gitt bort';
+}
+
+export function isOwnedOnShelf(book) {
+  const lowOwner = cleanStr(book?.ownerStatus).toLowerCase();
+  return (lowOwner === 'egen' || lowOwner === 'utlånt') && Boolean(book?.isPhysicalFormat);
+}
+
+function normalizeReaderState(readVal, headersMap, legacyRawLoanOrTable = '') {
+  const readStatus = cleanStr(readVal(headersMap.readStatus));
+  const isRead = parseTruthy(readVal(headersMap.isRead)) || readStatus.toLowerCase() === 'lest';
+  const readingNote = cleanStr(readVal(headersMap.readingNote));
+  const ratingRaw = parseSheetNumber(readVal(headersMap.rating));
+  const rating = ratingRaw !== null && ratingRaw >= 0 && ratingRaw <= 5 ? Math.round(ratingRaw * 4) / 4 : null;
+  const readCountRaw = parseSheetNumber(readVal(headersMap.readCount));
+  const readCount = readCountRaw !== null && readCountRaw >= 0 ? Math.round(readCountRaw) : (isRead ? 1 : null);
+  const { date: dateRead, precision: dateReadPrecision } = parseSheetDateWithPrecision(readVal(headersMap.dateRead));
+  const dateStarted = parseSheetDate(readVal(headersMap.dateStarted));
+  const readingEvents = extractReadingEvents(readingNote);
+  const readingPeriodDays = readingEvents.length ? readingEvents[readingEvents.length - 1].days : null;
+  const readEvents = readingEvents.length
+    ? readingEvents.map((ev) => ({ ...ev, precision: 'day' }))
+    : (isRead && dateRead ? [{ startDate: null, endDate: dateRead, days: null, precision: dateReadPrecision }] : []);
+
+  const tableCell = cleanStr(readVal(headersMap.readingTableRaw));
+  const onReadingTable = tableCell
+    ? /^lesebord\b/i.test(tableCell) || parseTruthy(tableCell)
+    : /^lesebord\b/i.test(legacyRawLoanOrTable);
+
+  return {
+    isRead,
+    readStatus,
+    dateStarted,
+    dateRead,
+    dateReadPrecision,
+    readCount,
+    rating,
+    readingNote,
+    readingPeriodDays,
+    readingEvents,
+    readEvents,
+    onReadingTable,
+  };
+}
+
+export function projectBookForProfile(book, profile = 'moumi') {
+  if (!book || !book.readers) return book;
+  if (profile === 'household') {
+    const m = book.readers.moumi;
+    const b = book.readers.boubi;
+    const isRead = m.isRead || b.isRead;
+    const readEvents = [...m.readEvents, ...b.readEvents].sort((a, x) => (a.endDate || '').localeCompare(x.endDate || ''));
+    const readingEvents = [...m.readingEvents, ...b.readingEvents].sort((a, x) => (a.endDate || '').localeCompare(x.endDate || ''));
+    const dates = [m.dateRead, b.dateRead].filter(Boolean).sort();
+    const dateRead = dates.length ? dates[dates.length - 1] : null;
+    const dateReadPrecision = dateRead
+      ? (dateRead === m.dateRead ? m.dateReadPrecision : b.dateReadPrecision)
+      : null;
+    const ratings = [m.rating, b.rating].filter((r) => r !== null && r !== undefined);
+    const rating = ratings.length
+      ? Math.round((ratings.reduce((s, v) => s + v, 0) / ratings.length) * 4) / 4
+      : null;
+    const readStatus = isRead
+      ? 'Lest'
+      : (m.readStatus || b.readStatus || '');
+    return {
+      ...book,
+      activeProfile: 'household',
+      partnerProfile: null,
+      partner: null,
+      isRead,
+      readStatus,
+      dateStarted: m.dateStarted || b.dateStarted || null,
+      dateRead,
+      dateReadPrecision,
+      readCount: (m.readCount || 0) + (b.readCount || 0) || null,
+      rating,
+      readingNote: [m.readingNote ? `Moumi: ${m.readingNote}` : '', b.readingNote ? `Boubi: ${b.readingNote}` : ''].filter(Boolean).join('\n'),
+      readingPeriodDays: readingEvents.length ? readingEvents[readingEvents.length - 1].days : null,
+      readingEvents,
+      readEvents,
+      onReadingTable: m.onReadingTable || b.onReadingTable,
+    };
+  }
+
+  const p = profile === 'boubi' ? 'boubi' : 'moumi';
+  const other = p === 'moumi' ? 'boubi' : 'moumi';
+  const reader = book.readers[p];
+  return {
+    ...book,
+    activeProfile: p,
+    partnerProfile: other,
+    partner: book.readers[other],
+    ...reader,
+  };
+}
+
+export function projectCatalogForProfile(books, profile = 'moumi') {
+  if (!Array.isArray(books)) return [];
+  return books.map((b) => projectBookForProfile(b, profile));
+}
+
+export function normalizeBook(raw, fallbackIdx = 0, activeProfile = 'moumi') {
   const readVal = (header) => {
+    if (!header) return '';
     if (raw && Object.prototype.hasOwnProperty.call(raw, header)) return raw[header];
-    // Case-insensitive & trimmed fallback
     if (raw) {
       const target = header.trim().toLowerCase();
       for (const k of Object.keys(raw)) {
@@ -341,37 +488,29 @@ export function normalizeBook(raw, fallbackIdx = 0) {
 
   const nrParsed = parseSheetNumber(readVal(FIELD_TO_HEADER.nr));
   const nr = nrParsed !== null ? Math.trunc(nrParsed) : -(fallbackIdx + 2);
-  const readStatus = cleanStr(readVal(FIELD_TO_HEADER.readStatus));
-  const isRead = parseTruthy(readVal(FIELD_TO_HEADER.isRead)) || readStatus.toLowerCase() === 'lest';
   const format = cleanStr(readVal(FIELD_TO_HEADER.format));
   const isPhysicalFormat = !format || !NON_PHYSICAL_FORMAT_RE.test(format);
-  const readingNote = cleanStr(readVal(FIELD_TO_HEADER.readingNote));
   const tagsRaw = cleanStr(readVal(FIELD_TO_HEADER.tagsRaw));
   const { moods, tempo, extraTags } = parseTagsAndMood(tagsRaw);
   const ownerStatus = cleanStr(readVal(FIELD_TO_HEADER.ownerStatus));
   const rawLoanOrTable = cleanStr(readVal(FIELD_TO_HEADER.rawLoanOrTable));
-  const { onReadingTable, loanedTo, loanDate } = parseLoanInfo(rawLoanOrTable, ownerStatus);
-  const ratingRaw = parseSheetNumber(readVal(FIELD_TO_HEADER.rating));
-  const rating = ratingRaw !== null && ratingRaw >= 0 && ratingRaw <= 5 ? Math.round(ratingRaw * 4) / 4 : null;
+  const loanRaw = cleanStr(readVal(FIELD_TO_HEADER.loanRaw));
+  const { loanedTo, loanDate, loanNote } = parseLoanInfo(loanRaw, ownerStatus, rawLoanOrTable);
   const pagesRaw = parseSheetNumber(readVal(FIELD_TO_HEADER.pages));
   const pages = pagesRaw !== null && pagesRaw >= 1 && pagesRaw <= 10000 ? Math.round(pagesRaw) : null;
-  const readCountRaw = parseSheetNumber(readVal(FIELD_TO_HEADER.readCount));
-  const readCount = readCountRaw !== null && readCountRaw >= 0 ? Math.round(readCountRaw) : (isRead ? 1 : null);
   const coverUrlRaw = cleanStr(readVal(FIELD_TO_HEADER.coverUrl));
   const coverUrl = /^https:\/\//i.test(coverUrlRaw) ? coverUrlRaw : '';
   const isbn = normalizeIsbn(readVal(FIELD_TO_HEADER.isbn));
   const isbnValid = isbn ? isValidIsbn(isbn) : true;
-  const { date: dateRead, precision: dateReadPrecision } = parseSheetDateWithPrecision(readVal(FIELD_TO_HEADER.dateRead));
-  const readingEvents = extractReadingEvents(readingNote);
-  const readingPeriodDays = readingEvents.length ? readingEvents[readingEvents.length - 1].days : null;
-  const readEvents = readingEvents.length
-    ? readingEvents.map((ev) => ({ ...ev, precision: 'day' }))
-    : (isRead && dateRead ? [{ startDate: null, endDate: dateRead, days: null, precision: dateReadPrecision }] : []);
 
-  return {
+  const readers = {
+    moumi: normalizeReaderState(readVal, READER_FIELD_HEADERS.moumi, rawLoanOrTable),
+    boubi: normalizeReaderState(readVal, READER_FIELD_HEADERS.boubi, ''),
+  };
+
+  const baseBook = {
     nr,
     shelf: cleanStr(readVal(FIELD_TO_HEADER.shelf)),
-    isRead,
     originalTitle: cleanStr(readVal(FIELD_TO_HEADER.originalTitle)),
     author: cleanStr(readVal(FIELD_TO_HEADER.author)),
     authorSorted: cleanStr(readVal(FIELD_TO_HEADER.authorSorted)),
@@ -381,19 +520,10 @@ export function normalizeBook(raw, fallbackIdx = 0) {
     publisher: cleanStr(readVal(FIELD_TO_HEADER.publisher)),
     year: parseSheetYear(readVal(FIELD_TO_HEADER.year)),
     ownerStatus,
-    readStatus,
     notes: cleanStr(readVal(FIELD_TO_HEADER.notes)),
     infoStatus: cleanStr(readVal(FIELD_TO_HEADER.infoStatus)),
-    dateRead,
-    dateReadPrecision,
-    readCount,
-    readingNote,
-    readingPeriodDays,
-    readingEvents,
-    readEvents,
     format,
     isPhysicalFormat,
-    rating,
     isbn,
     isbnValid,
     tagsRaw,
@@ -406,19 +536,22 @@ export function normalizeBook(raw, fallbackIdx = 0) {
     country: cleanStr(readVal(FIELD_TO_HEADER.country)) || 'Ukjent',
     pages,
     coverUrl,
-    dateStarted: parseSheetDate(readVal(FIELD_TO_HEADER.dateStarted)),
     rawLoanOrTable,
-    onReadingTable,
+    loanRaw: loanRaw || (/^utlånt\s*:/i.test(rawLoanOrTable) ? rawLoanOrTable : ''),
     loanedTo,
     loanDate,
+    loanNote,
+    readers,
   };
+
+  return projectBookForProfile(baseBook, activeProfile);
 }
 
-export function normalizeCatalog(rawRows) {
+export function normalizeCatalog(rawRows, activeProfile = 'moumi') {
   if (!Array.isArray(rawRows)) return [];
   const books = [];
   for (let i = 0; i < rawRows.length; i++) {
-    const b = normalizeBook(rawRows[i], i);
+    const b = normalizeBook(rawRows[i], i, activeProfile);
     if (b.originalTitle || b.editionTitle || b.nr > 0) {
       books.push(b);
     }
@@ -427,14 +560,26 @@ export function normalizeCatalog(rawRows) {
 }
 
 /**
- * Translates canonical camelCase dirty fields to exact Norwegian sheet headers.
- * Explicitly skips read-only formula/PK fields (nr, infoStatus).
+ * Translates canonical camelCase dirty fields to exact Norwegian sheet headers
+ * for the specified reader profile. Explicitly skips read-only fields (nr, infoStatus).
  */
-export function serializePatchForSheet(dirtyFields) {
+export function serializePatchForSheet(dirtyFields, profile = 'moumi') {
   const out = {};
   if (!dirtyFields || typeof dirtyFields !== 'object') return out;
+  const p = profile === 'boubi' ? 'boubi' : 'moumi';
+  const rMap = READER_FIELD_HEADERS[p];
+
   for (const [key, value] of Object.entries(dirtyFields)) {
     if (READ_ONLY_FIELDS.has(key)) continue;
+    if (key === 'onReadingTable') {
+      out[rMap.readingTableRaw] = value ? 'Lesebord' : '';
+      continue;
+    }
+    if (Object.prototype.hasOwnProperty.call(rMap, key)) {
+      const hdr = rMap[key];
+      out[hdr] = value === null || value === undefined ? '' : value;
+      continue;
+    }
     const header = FIELD_TO_HEADER[key];
     if (!header) continue;
     out[header] = value === null || value === undefined ? '' : value;
@@ -442,9 +587,6 @@ export function serializePatchForSheet(dirtyFields) {
   return out;
 }
 
-/**
- * Computes duplicate positive Nr. numbers across the catalog for Oppryddingskø.
- */
 export function findDuplicateNumbers(books) {
   const counts = new Map();
   for (const b of books) {
@@ -457,9 +599,6 @@ export function findDuplicateNumbers(books) {
   return dups;
 }
 
-/**
- * Derives unique dynamic facets directly from live spreadsheet values.
- */
 export function extractFacets(books) {
   const uniq = (arr) => [...new Set(arr.filter((v) => v && v !== 'Ukjent'))].sort((a, b) => a.localeCompare(b, 'nb'));
   const allMoods = new Set(PRESET_MOODS);
@@ -473,13 +612,11 @@ export function extractFacets(books) {
     genders: uniq(books.map((b) => b.gender)),
     formats: uniq(books.map((b) => b.format)),
     ownerStatuses: uniq(books.map((b) => b.ownerStatus)),
+    borrowers: uniq(books.map((b) => b.loanedTo)),
     moods: [...allMoods].sort((a, b) => a.localeCompare(b, 'nb')),
   };
 }
 
-/**
- * Dual-title search helper matching both Utgavetittel and Originaltittel plus metadata.
- */
 export function matchesSearch(book, rawQuery) {
   const q = String(rawQuery || '').trim().toLowerCase();
   if (!q) return true;
@@ -498,9 +635,12 @@ export function matchesSearch(book, rawQuery) {
     book.originalLanguage,
     book.notes,
     book.readingNote,
+    book.readers?.moumi?.readingNote || '',
+    book.readers?.boubi?.readingNote || '',
     book.tagsRaw,
     book.isbn,
     book.loanedTo || '',
+    book.loanNote || '',
     String(book.year || ''),
     String(book.nr > 0 ? book.nr : ''),
   ].join(' ').toLowerCase();
@@ -512,21 +652,39 @@ export function isValidOwnerStatus(status) {
   const known = new Set([
     'egen',
     'utlånt',
+    'gitt bort',
     'lånt / digitalt',
     'ønskeliste',
     'bibliotekeksemplar (sjekk)',
     'returnert / fjernet',
+    'egen (digital)',
+    'ikke i eie / lånt',
   ]);
   return known.has(cleanStr(status).toLowerCase());
 }
 
 /**
- * Converts a Book back to a RawRow shape for local preview persistence.
+ * Converts a Book back to a full RawRow shape preserving BOTH Moumi and Boubi reader data.
  */
 export function bookToRawRow(book) {
   const raw = {};
   for (const [k, header] of Object.entries(FIELD_TO_HEADER)) {
     raw[header] = book[k] === null || book[k] === undefined ? '' : book[k];
+  }
+  if (book.readers) {
+    for (const p of PROFILE_IDS) {
+      const r = book.readers[p];
+      const h = READER_FIELD_HEADERS[p];
+      if (!r || !h) continue;
+      raw[h.isRead] = Boolean(r.isRead);
+      raw[h.readStatus] = r.readStatus || '';
+      raw[h.dateStarted] = r.dateStarted || '';
+      raw[h.dateRead] = r.dateRead || '';
+      raw[h.readCount] = r.readCount === null || r.readCount === undefined ? '' : r.readCount;
+      raw[h.rating] = r.rating === null || r.rating === undefined ? '' : r.rating;
+      raw[h.readingNote] = r.readingNote || '';
+      raw[h.readingTableRaw] = r.onReadingTable ? 'Lesebord' : '';
+    }
   }
   return raw;
 }

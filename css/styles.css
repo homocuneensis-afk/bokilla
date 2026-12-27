@@ -259,7 +259,7 @@ code { font-size: 0.9em; background: var(--bg-elevated); padding: 1px 5px; borde
 .card-grid--picks { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
 
 .reading-now-card {
-  display: flex; gap: 16px; align-items: center;
+  display: flex; gap: 16px; align-items: center; min-width: 0;
   background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius); padding: 14px; box-shadow: var(--shadow-sm);
 }
@@ -291,9 +291,9 @@ code { font-size: 0.9em; background: var(--bg-elevated); padding: 1px 5px; borde
 .gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(152px, 1fr)); gap: 16px; }
 
 /* Insights Cards */
-.insight-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 18px; }
+.insight-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: 18px; }
 .insight-card {
-  background: var(--surface); border: 1px solid var(--border);
+  background: var(--surface); border: 1px solid var(--border); min-width: 0;
   border-radius: var(--radius); padding: 20px; display: flex; flex-direction: column; gap: 12px;
   box-shadow: var(--shadow-sm);
 }
@@ -768,4 +768,176 @@ body.modal-open {
 .btn--load-more {
   display: block;
   margin: 18px auto 6px;
+}
+
+
+/* ===== Bokilla v3: Dual Profiles (Moumi & Boubi), Loans & Book Lifecycle ===== */
+.profile-switcher {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+}
+.profile-switcher--compact {
+  padding: 2px;
+  border-radius: 999px;
+}
+.profile-pill {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 7px 10px;
+  border-radius: 9px;
+  transition: background 0.15s, color 0.15s;
+}
+.profile-switcher--compact .profile-pill {
+  padding: 6px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+}
+.profile-pill.is-active {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: var(--shadow-sm);
+}
+[data-theme="dark"] .profile-pill.is-active {
+  color: #0f1512;
+}
+
+.insights-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.partner-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.71rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  margin-top: 2px;
+}
+.partner-tag--reading {
+  color: var(--terra);
+  border-color: color-mix(in srgb, var(--terra) 30%, transparent);
+  background: var(--terra-soft);
+}
+.status-tag--given {
+  background: var(--bg-elevated);
+  color: var(--muted);
+  border: 1px dashed var(--border);
+}
+
+.active-loans-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+}
+.loan-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+}
+.loan-card__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.loan-card__title {
+  font-family: var(--font-serif);
+  font-weight: 600;
+  font-size: 0.96rem;
+  line-height: 1.25;
+}
+
+.drawer-partner-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  font-size: 0.85rem;
+}
+
+.remove-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.remove-choice-card {
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.remove-choice-card--danger {
+  border-color: color-mix(in srgb, var(--terra) 45%, transparent);
+  background: color-mix(in srgb, var(--terra-soft) 50%, var(--bg));
+}
+.btn--danger {
+  background: var(--terra);
+  color: #fff;
+}
+.btn--danger:hover {
+  filter: brightness(0.92);
+}
+
+.household-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+.household-bar-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 230px) 1fr auto;
+  gap: 12px;
+  align-items: center;
+  font-size: 0.86rem;
+}
+.household-lists {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+
+@media (max-width: 780px) {
+  .card-grid--reading-now,
+  .card-grid--picks,
+  .insight-grid,
+  .active-loans-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .household-bar-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+  .profile-switcher--compact .profile-pill {
+    min-height: 36px;
+    padding: 4px 10px;
+  }
 }

@@ -11,7 +11,7 @@ export function buildWheelCandidates(books, { mode = 'all', vibeBooks = null, ma
     const rs = (b.readStatus || '').toLowerCase();
     if (rs === 'ikke lest ferdig (dnf)' || rs === 'leser nå' || rs === 'på pause') return false;
     const os = (b.ownerStatus || '').toLowerCase();
-    if (os === 'utlånt' || os === 'returnert / fjernet' || os === 'ønskeliste') return false;
+    if (os === 'utlånt' || os === 'gitt bort' || os === 'returnert / fjernet' || os === 'ønskeliste') return false;
     return b.isPhysicalFormat;
   });
 
@@ -19,6 +19,10 @@ export function buildWheelCandidates(books, { mode = 'all', vibeBooks = null, ma
     pool = pool.filter((b) => b.onReadingTable);
   } else if (mode === 'short') {
     pool = pool.filter((b) => b.pages && b.pages <= 250);
+  } else if (mode === 'partner') {
+    const partnerRead = pool.filter((b) => b.partner?.isRead);
+    const highRated = partnerRead.filter((b) => b.partner.rating !== null && b.partner.rating >= 4);
+    pool = highRated.length >= 3 ? highRated : partnerRead;
   } else if (mode === 'vibe' && Array.isArray(vibeBooks) && vibeBooks.length) {
     const vibeSet = new Set(vibeBooks.map((b) => b.nr));
     pool = pool.filter((b) => vibeSet.has(b.nr));

@@ -810,3 +810,74 @@ function escapeHtml(s) {
 function escapeAttr(s) {
   return escapeHtml(s).replace(/"/g, '&quot;');
 }
+
+export function renderHouseholdComparisonPanel(comparison, onOpenBook) {
+  const wrap = document.getElementById('household-comparison-panel');
+  if (!wrap || !comparison) return;
+  const pct = (n) => (comparison.ownedTotal ? Math.round((n * 100) / comparison.ownedTotal) : 0);
+
+  const favs = [...comparison.sharedReads]
+    .filter((s) => s.avgRating !== null)
+    .sort((a, b) => (b.avgRating - a.avgRating) || ((a.diff ?? 9) - (b.diff ?? 9)))
+    .slice(0, 6);
+
+  const diffs = [...comparison.sharedReads]
+    .filter((s) => s.diff !== null && s.diff >= 0.75)
+    .sort((a, b) => b.diff - a.diff)
+    .slice(0, 5);
+
+  wrap.innerHTML = `
+    <div class="household-bars">
+      <div class="household-bar-row">
+        <span>Moumi – Thomas</span>
+        <div class="bar-row__track"><div class="bar-row__fill" style="width:${pct(comparison.moumiReadOwned)}%"></div></div>
+        <strong>${comparison.moumiReadOwned} / ${comparison.ownedTotal} (${pct(comparison.moumiReadOwned)}%)</strong>
+      </div>
+      <div class="household-bar-row">
+        <span>Boubi – Emanuele</span>
+        <div class="bar-row__track"><div class="bar-row__fill bar-row__fill--terra" style="width:${pct(comparison.boubiReadOwned)}%"></div></div>
+        <strong>${comparison.boubiReadOwned} / ${comparison.ownedTotal} (${pct(comparison.boubiReadOwned)}%)</strong>
+      </div>
+      <div class="household-bar-row">
+        <span>Husstanden samlet (minst én har lest)</span>
+        <div class="bar-row__track"><div class="bar-row__fill" style="width:${pct(comparison.eitherReadOwned)}%;background:var(--gold)"></div></div>
+        <strong>${comparison.eitherReadOwned} / ${comparison.ownedTotal} (${pct(comparison.eitherReadOwned)}%)</strong>
+      </div>
+    </div>
+    <p class="muted" style="margin-top:10px;font-size:0.84rem">
+      Dere har lest <strong>${comparison.bothReadOwned}</strong> felles bøker, og har fortsatt <strong>${comparison.untouchedByBothOwned}</strong> bøker i hylla som ingen av dere har lest ennå.
+    </p>
+    ${comparison.sharedReads.length ? `
+      <div class="household-lists">
+        <div>
+          <h4 style="font-size:0.95rem;margin-bottom:6px">Felles leste bøker (${comparison.sharedReads.length})</h4>
+          <div class="rhythm-strip">
+            ${(favs.length ? favs : comparison.sharedReads.slice(0, 6)).map((s) => `
+              <button type="button" class="rhythm-row btn-link" data-nr="${s.book.nr}" style="width:100%">
+                <span class="rhythm-row__title">${escapeHtml(s.book.editionTitle || s.book.originalTitle)}</span>
+                <span class="rhythm-row__dates">Moumi: ${s.moumiRating ?? '✓'} · Boubi: ${s.boubiRating ?? '✓'}</span>
+              </button>
+            `).join('')}
+          </div>
+        </div>
+        ${diffs.length ? `
+          <div>
+            <h4 style="font-size:0.95rem;margin-bottom:6px">Størst uenighet i vurdering</h4>
+            <div class="rhythm-strip">
+              ${diffs.map((s) => `
+                <button type="button" class="rhythm-row btn-link" data-nr="${s.book.nr}" style="width:100%">
+                  <span class="rhythm-row__title">${escapeHtml(s.book.editionTitle || s.book.originalTitle)}</span>
+                  <span class="rhythm-row__dates">Moumi ${s.moumiRating}★ vs Boubi ${s.boubiRating}★</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    ` : ''}
+  `;
+
+  wrap.querySelectorAll('[data-nr]').forEach((btn) => {
+    btn.addEventListener('click', () => onOpenBook && onOpenBook(Number(btn.dataset.nr)));
+  });
+}

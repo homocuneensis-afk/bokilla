@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import {
   normalizeBook,
   normalizeCatalog,
+  projectCatalogForProfile,
   serializePatchForSheet,
   parseSheetDate,
   parseSheetDateWithPrecision,
@@ -23,9 +24,11 @@ import {
   getTodayOsloISO,
   matchesSearch,
   parseLoanInfo,
+  formatLoanString,
+  bookToRawRow,
 } from '../js/normalize.js';
 import { Store, isValidAppsScriptUrl, encodeConnectHash, decodeConnectHash } from '../js/sync.js';
-import { computeInsights, computeExpedition, filterByScope, getCleanupItems, pickTonightBooks, detectColumnMisalignment } from '../js/insights.js';
+import { computeInsights, computeExpedition, computeHouseholdComparison, filterByScope, getCleanupItems, pickTonightBooks, detectColumnMisalignment } from '../js/insights.js';
 import { getVibeRecommendations } from '../js/vibes.js';
 import { buildWheelCandidates } from '../js/wheel.js';
 import { createClothCoverSVG } from '../js/covers.js';
@@ -261,6 +264,111 @@ await test('Bokilla v2: Lest uten dato, comma Leseperiode, ISBN, vibes, wheel, D
   assert.equal(uninvertAuthorName('Fosse, Jon'), 'Jon Fosse');
   const dups = findDuplicates({ editionTitle: 'Café', author: 'Test' }, normalizeCatalog([{ 'Nr.': 9, 'Originaltittel': 'Cafe', 'Forfatter / Redaktør': 'Test' }]));
   assert.equal(dups.length, 1);
+});
+
+await test('Bokilla v3: Dual profiles (Moumi & Boubi), Gitt bort vs Delete/Undo, Utlån & Partner Picks', async () => {
+  const dualRow = {
+    'Nr.': 101,
+    'Hylle / Plassering': 'Bilde 1',
+    'Originaltittel': 'Fellesbok',
+    'Utgavetittel': 'Fellesbok',
+    'Forfatter / Redaktør': 'Forfatter A',
+    'Eierstatus': 'Egen',
+    'Hovedsjanger': 'Roman',
+    'Tags / Stemning': 'Stemning: dark | Tempo: slow',
+    'Lest (avkryss)': true,
+    'Lesestatus': 'Lest',
+    'Dato lest': '2026-04-10',
+    'Vurdering (★)': 5,
+    'Lese-notat': 'Fantastisk',
+    'Lesebord (Moumi)': '',
+    'Lest (Boubi)': false,
+    'Lesestatus (Boubi)': '',
+    'Lesebord (Boubi)': 'Lesebord',
+  };
+  const asMoumi = normalizeBook(dualRow, 0, 'moumi');
+  assert.equal(asMoumi.isRead, true);
+  assert.equal(asMoumi.rating, 5);
+  assert.equal(asMoumi.onReadingTable, false);
+  assert.equal(asMoumi.partner.isRead, false);
+  assert.equal(asMoumi.partner.onReadingTable, true);
+
+  const asBoubi = projectCatalogForProfile([asMoumi], 'boubi')[0];
+  assert.equal(asBoubi.isRead, false);
+  assert.equal(asBoubi.onReadingTable, true);
+  assert.equal(asBoubi.partner.isRead, true);
+  assert.equal(asBoubi.partner.rating, 5);
+
+  // serializePatchForSheet as boubi must write to (Boubi) columns only
+  const patchBoubi = serializePatchForSheet({ isRead: true, rating: 4.5, onReadingTable: false }, 'boubi');
+  assert.deepEqual(patchBoubi, {
+    'Lest (Boubi)': true,
+    'Vurdering (Boubi)': 4.5,
+    'Lesebord (Boubi)': '',
+  });
+  const roundRaw = bookToRawRow(asMoumi);
+  assert.equal(roundRaw['Lest (avkryss)'], true);
+  assert.equal(roundRaw['Lesebord (Boubi)'], 'Lesebord');
+
+  // Partner picks & wheel
+  const partnerPool = normalizeCatalog([
+    { ...dualRow, 'Lesebord (Boubi)': '' },
+    { ...dualRow, 'Nr.': 102, 'Originaltittel': 'Bok 2', 'Utgavetittel': 'Bok 2', 'Lesebord (Boubi)': '' },
+    { ...dualRow, 'Nr.': 103, 'Originaltittel': 'Bok 3', 'Utgavetittel': 'Bok 3', 'Lesebord (Boubi)': '' },
+  ], 'boubi');
+  assert.equal(pickTonightBooks(partnerPool, { partnerFavOnly: true }, 3).totalMatches, 3);
+  assert.equal(buildWheelCandidates(partnerPool, { mode: 'partner' }).totalPool, 3);
+
+  // Gitt bort: excluded from owned_physical/suggestions/wheel, retained in reading stats (scope='all')
+  const givenBook = normalizeBook({ ...dualRow, 'Nr.': 104, 'Eierstatus': 'Gitt bort' }, 0, 'moumi');
+  assert.equal(filterByScope([givenBook], 'owned_physical').length, 0);
+  assert.equal(filterByScope([givenBook], 'all').length, 1);
+  assert.equal(pickTonightBooks([givenBook], {}, 5).totalMatches, 0);
+  assert.equal(buildWheelCandidates([givenBook], { mode: 'all' }).totalPool, 0);
+  assert.equal(getVibeRecommendations([givenBook], { season: '', mood: '', tempo: '' }).length, 0);
+  assert.equal(getCleanupItems([givenBook]).length, 0);
+
+  // Loan formatting & parsing
+  const loanStr = formatLoanString('Marte', '2026-12-27', 'hyttetur');
+  assert.equal(loanStr, 'Utlånt: Marte (2026-12-27) – hyttetur');
+  const parsedLoan = parseLoanInfo(loanStr, 'Utlånt', '');
+  assert.equal(parsedLoan.loanedTo, 'Marte');
+  assert.equal(parsedLoan.loanDate, '2026-12-27');
+  assert.equal(parsedLoan.loanNote, 'hyttetur');
+
+  // Store deleteBook + restoreDeletedBook + profile switch
+  const calls = [];
+  const fakeFetch = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    calls.push(body);
+    if (body.action === 'deleteBook') {
+      return { ok: true, text: async () => JSON.stringify({ ok: true, deletedNr: body.nr, deletedBook: dualRow, serverTime: '2026-12-27T12:00:00Z' }) };
+    }
+    if (body.action === 'addBook') {
+      return { ok: true, text: async () => JSON.stringify({ ok: true, book: { ...body.fields, 'Nr.': body.preferredNr || 101 }, serverTime: '2026-12-27T12:01:00Z' }) };
+    }
+    return { ok: true, text: async () => JSON.stringify({ ok: false }) };
+  };
+  const store = new Store({ storage: makeMemoryStorage(), fetchImpl: fakeFetch });
+  store.saveConfig({ apiUrl: 'https://script.google.com/macros/s/abc/exec', token: 'z'.repeat(32) });
+  store.books = normalizeCatalog([dualRow], 'moumi');
+  store.setActiveProfile('boubi');
+  assert.equal(store.books[0].isRead, false);
+  const delRes = await store.deleteBook(101, 'Fellesbok');
+  assert.equal(delRes.ok, true);
+  assert.equal(store.books.length, 0);
+  const restRes = await store.restoreDeletedBook(delRes.deletedRaw);
+  assert.equal(restRes.ok, true);
+  assert.equal(store.books.length, 1);
+  assert.equal(store.books[0].readers.moumi.isRead, true);
+
+  // Household comparison
+  const hh = computeHouseholdComparison([asMoumi]);
+  assert.equal(hh.ownedTotal, 1);
+  assert.equal(hh.moumiReadOwned, 1);
+  assert.equal(hh.boubiReadOwned, 0);
+  assert.equal(hh.eitherReadOwned, 1);
+  assert.equal(hh.bothReadOwned, 0);
 });
 
 if (fs.existsSync(previewPath)) {

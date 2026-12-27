@@ -4,12 +4,16 @@
  */
 
 import {
+  PROFILES,
   getTodayOsloISO,
   getDisplayTitle,
   extractFacets,
   matchesSearch,
   parseTagsAndMood,
   formatTagsAndMood,
+  formatLoanString,
+  isGivenAway,
+  projectCatalogForProfile,
   PRESET_MOODS,
   PRESET_TEMPOS,
   bookToRawRow,
@@ -19,11 +23,12 @@ import { Store, isValidAppsScriptUrl, encodeConnectHash } from './sync.js';
 import {
   computeInsights,
   computeExpedition,
+  computeHouseholdComparison,
   pickTonightBooks,
   getCleanupItems,
   detectColumnMisalignment,
 } from './insights.js';
-import { renderInsightsVisuals } from './charts.js';
+import { renderInsightsVisuals, renderHouseholdComparisonPanel } from './charts.js';
 import {
   searchBooksOnline,
   lookupAuthorWikidata,
@@ -64,6 +69,7 @@ const state = {
   vibeBooks: [],
   wheelMode: 'all',
   wheelInstance: null,
+  insightsLens: null,
   stopScanner: null,
   activeBookNr: null,
   lastFocusEl: null,
@@ -237,6 +243,7 @@ function populateDynamicFacets() {
   fillDatalist('genre-datalist', facets.genres);
   fillDatalist('lang-datalist', [...new Set([...facets.editionLanguages, ...facets.originalLanguages])]);
   fillDatalist('country-datalist', facets.countries);
+  fillDatalist('borrower-datalist', facets.borrowers || []);
 
   const cleanupCount = getCleanupItems(store.books).length;
   const badge = document.getElementById('cleanup-badge');
@@ -248,9 +255,26 @@ function populateDynamicFacets() {
   if (tabCount) tabCount.textContent = String(cleanupCount);
 }
 
+function updateProfileUI() {
+  const active = store.getActiveProfile();
+  const partner = active === 'moumi' ? 'boubi' : 'moumi';
+  document.querySelectorAll('.profile-pill[data-profile]').forEach((btn) => {
+    const on = btn.dataset.profile === active;
+    btn.classList.toggle('is-active', on);
+    btn.setAttribute('aria-pressed', String(on));
+  });
+  const eyebrow = document.getElementById('salon-eyebrow');
+  if (eyebrow) eyebrow.textContent = `${PROFILES[active].fullName} · Felles boksalong`;
+  const partnerChip = document.getElementById('chip-tonight-partner');
+  if (partnerChip) partnerChip.textContent = `${PROFILES[partner].shortName} sine favoritter ★`;
+  const wheelOpt = document.getElementById('wheel-opt-partner');
+  if (wheelOpt) wheelOpt.textContent = `Anbefalt av ${PROFILES[partner].shortName} (4–5 ★)`;
+}
+
 let warnedMisalignment = false;
 function renderAll(reason = 'update', meta = {}) {
   updateSyncUI();
+  updateProfileUI();
   if (reason === 'status') return;
   if (reason === 'sync' && store.lastSyncChangedCount === 0 && store.books.length > 0) return;
 
@@ -261,6 +285,11 @@ function renderAll(reason = 'update', meta = {}) {
 
   if (meta && meta.oldNr !== undefined && state.activeBookNr === meta.oldNr && meta.newNr !== undefined) {
     state.activeBookNr = meta.newNr;
+  }
+  if (reason === 'profile') {
+    state.insightsLens = store.getActiveProfile();
+    state.tonightSeed = [];
+    if (state.wheelInstance) state.wheelInstance.items = [];
   }
   populateDynamicFacets();
   renderActiveView();
@@ -283,7 +312,7 @@ function renderActiveView() {
    ===================================================================== */
 function renderSalon() {
   const books = store.books;
-  const exp = computeExpedition(books, store.config.annualGoal);
+  const exp = computeExpedition(books, store.getAnnualGoal());
   const summary = document.getElementById('salon-summary');
   if (summary) {
     summary.textContent = `${exp.totalPhysicalRead} av ${exp.totalPhysicalOwned} egne fysiske bøker er lest — ${exp.untouchedShelvesCount} hyller venter fortsatt på sin første leser.`;
@@ -363,7 +392,7 @@ function renderSalon() {
   }
 
   // Lesebordet
-  const onTable = books.filter((b) => b.onReadingTable && !b.isRead && (b.readStatus || '').toLowerCase() !== 'leser nå');
+  const onTable = books.filter((b) => b.onReadingTable && !b.isRead && (b.readStatus || '').toLowerCase() !== 'leser nå' && !isGivenAway(b));
   const tableEl = document.getElementById('reading-table-list');
   if (tableEl) {
     tableEl.innerHTML = '';
@@ -379,6 +408,47 @@ function renderSalon() {
         });
         tableEl.appendChild(card);
       }
+    }
+  }
+
+  // Ute på lån (vises kun når minst én bok er utlånt)
+  const activeLoans = books.filter((b) => (b.ownerStatus || '').toLowerCase() === 'utlånt');
+  const loansSection = document.getElementById('active-loans-section');
+  const loansList = document.getElementById('active-loans-list');
+  const loansMeta = document.getElementById('active-loans-meta');
+  if (loansSection && loansList) {
+    loansSection.hidden = activeLoans.length === 0;
+    if (loansMeta) loansMeta.textContent = `${activeLoans.length} ${activeLoans.length === 1 ? 'bok' : 'bøker'} utlånt akkurat nå`;
+    loansList.innerHTML = '';
+    const todayMs = Date.parse(`${getTodayOsloISO()}T00:00:00Z`);
+    for (const b of activeLoans) {
+      const card = document.createElement('article');
+      card.className = 'loan-card';
+      card.appendChild(createCoverElement(b, { size: 'xs' }));
+      const body = document.createElement('div');
+      body.className = 'loan-card__body';
+      let daysTxt = '';
+      if (b.loanDate) {
+        const dMs = Date.parse(`${b.loanDate}T00:00:00Z`);
+        if (!Number.isNaN(dMs) && todayMs >= dMs) {
+          const days = Math.round((todayMs - dMs) / 86400000);
+          daysTxt = ` (${days} ${days === 1 ? 'dag' : 'dager'})`;
+        }
+      }
+      body.innerHTML = `
+        <button type="button" class="loan-card__title btn-link">${esc(getDisplayTitle(b))}</button>
+        <div class="muted" style="font-size:0.82rem">Utlånt til <strong>${esc(b.loanedTo || 'ukjent')}</strong>${b.loanDate ? ` · ${esc(b.loanDate)}${daysTxt}` : ''}</div>
+        ${b.loanNote ? `<div class="muted" style="font-size:0.78rem">${esc(b.loanNote)}</div>` : ''}
+        <div style="display:flex;gap:6px;margin-top:4px">
+          <button type="button" class="btn btn--primary btn--sm" data-a="return">Levert tilbake ✓</button>
+          <button type="button" class="btn btn--ghost btn--sm" data-a="edit-loan">Endre</button>
+        </div>
+      `;
+      body.querySelector('.loan-card__title').addEventListener('click', () => openDrawer(b.nr));
+      body.querySelector('[data-a="return"]').addEventListener('click', () => markLoanReturned(b));
+      body.querySelector('[data-a="edit-loan"]').addEventListener('click', () => openLoanModal(b, true));
+      card.appendChild(body);
+      loansList.appendChild(card);
     }
   }
 
@@ -447,6 +517,7 @@ function getTonightFilterObject() {
   if (state.tonightFilters.has('untouched')) filters.untouchedShelfOnly = true;
   if (state.tonightFilters.has('dark')) filters.mood = 'dark';
   if (state.tonightFilters.has('slow')) filters.tempo = 'slow';
+  if (state.tonightFilters.has('partner')) filters.partnerFavOnly = true;
   return filters;
 }
 
@@ -603,11 +674,28 @@ function showWheelWinner(book) {
    ===================================================================== */
 function renderInsightsView() {
   const scope = store.config.scope;
+  const lens = state.insightsLens || store.getActiveProfile();
   document.querySelectorAll('[data-scope]').forEach((b) => b.classList.toggle('is-active', b.dataset.scope === scope));
+  document.querySelectorAll('[data-lens]').forEach((b) => b.classList.toggle('is-active', b.dataset.lens === lens));
 
-  const exp = computeExpedition(store.books, store.config.annualGoal);
+  const viewBooks = lens === store.getActiveProfile()
+    ? store.books
+    : projectCatalogForProfile(store.books, lens);
+  const goalVal = lens === 'household'
+    ? store.getAnnualGoal('moumi') + store.getAnnualGoal('boubi')
+    : store.getAnnualGoal(lens);
+
+  const exp = computeExpedition(viewBooks, goalVal);
   const goalPct = Math.min(100, Math.round((exp.readThisYearCount * 100) / exp.annualGoal));
   const ownedPct = exp.totalPhysicalOwned ? Math.round((exp.totalPhysicalRead * 100) / exp.totalPhysicalOwned) : 0;
+
+  const hhSection = document.getElementById('household-comparison-section');
+  if (hhSection) {
+    hhSection.hidden = lens !== 'household';
+    if (lens === 'household') {
+      renderHouseholdComparisonPanel(computeHouseholdComparison(store.books), (nr) => openDrawer(nr));
+    }
+  }
 
   const banner = document.getElementById('goal-banner');
   if (banner) {
@@ -655,7 +743,7 @@ function renderInsightsView() {
     }
   }
 
-  renderInsightsVisuals(store.books, scope, {
+  renderInsightsVisuals(viewBooks, scope, {
     onFilterYear: (yr) => jumpToLibrary({ tab: 'read', year: yr, sort: 'dateRead-desc' }),
     onFilterGender: (g) => jumpToLibrary({ gender: g }),
     onFilterDecade: (dec) => jumpToLibrary({ decade: dec }),
@@ -704,11 +792,12 @@ function getFilteredLibraryBooks() {
     const lowOwner = (b.ownerStatus || '').toLowerCase();
     if (lowOwner === 'returnert / fjernet' && tab !== 'all') return false;
     if (tab === 'owned') return (lowOwner === 'egen' || lowOwner === 'utlånt') && b.isPhysicalFormat;
-    if (tab === 'table') return b.onReadingTable;
-    if (tab === 'unread') return !b.isRead && lowOwner !== 'ønskeliste' && lowOwner !== 'returnert / fjernet';
+    if (tab === 'table') return b.onReadingTable && !isGivenAway(b);
+    if (tab === 'unread') return !b.isRead && lowOwner !== 'ønskeliste' && lowOwner !== 'returnert / fjernet' && !isGivenAway(b);
     if (tab === 'read') return b.isRead;
     if (tab === 'loaned') return lowOwner === 'utlånt';
-    if (tab === 'borrowed') return lowOwner === 'lånt / digitalt' || (!b.isPhysicalFormat && lowOwner !== 'ønskeliste');
+    if (tab === 'given_away') return isGivenAway(b);
+    if (tab === 'borrowed') return lowOwner === 'lånt / digitalt' || (!b.isPhysicalFormat && lowOwner !== 'ønskeliste' && !isGivenAway(b));
     if (tab === 'wishlist') return lowOwner === 'ønskeliste';
     return true;
   });
@@ -773,13 +862,37 @@ function createBookCard(book, { extraButton = null } = {}) {
   const meta = document.createElement('div');
   meta.className = 'book-card__meta';
   let statusHtml = '';
-  if (book.isRead) statusHtml = `<span class="status-tag status-tag--read">Lest${book.rating ? ` ${formatStars(book.rating)}` : ''}</span>`;
-  else if ((book.readStatus || '').toLowerCase() === 'leser nå') statusHtml = `<span class="status-tag status-tag--reading">Leser nå</span>`;
-  else if ((book.ownerStatus || '').toLowerCase() === 'utlånt') statusHtml = `<span class="status-tag status-tag--loan">Utlånt</span>`;
-  else if (book.onReadingTable) statusHtml = `<span class="status-tag status-tag--reading">Bord</span>`;
-  else statusHtml = `<span class="status-tag">${esc(book.pages ? `${book.pages} s` : (book.year || 'Ulest'))}</span>`;
+  if (isGivenAway(book)) {
+    statusHtml = `<span class="status-tag status-tag--given">Gitt bort${book.isRead ? ' · Lest' : ''}</span>`;
+  } else if ((book.ownerStatus || '').toLowerCase() === 'utlånt') {
+    statusHtml = `<span class="status-tag status-tag--loan">Utlånt${book.loanedTo ? `: ${esc(book.loanedTo)}` : ''}</span>`;
+  } else if (book.isRead) {
+    statusHtml = `<span class="status-tag status-tag--read">Lest${book.rating ? ` ${formatStars(book.rating)}` : ''}</span>`;
+  } else if ((book.readStatus || '').toLowerCase() === 'leser nå') {
+    statusHtml = `<span class="status-tag status-tag--reading">Leser nå</span>`;
+  } else if (book.onReadingTable) {
+    statusHtml = `<span class="status-tag status-tag--reading">Bord</span>`;
+  } else {
+    statusHtml = `<span class="status-tag">${esc(book.pages ? `${book.pages} s` : (book.year || 'Ulest'))}</span>`;
+  }
   meta.innerHTML = statusHtml + `<span>${esc(book.shelf ? book.shelf.split('(')[0].trim() : '')}</span>`;
   card.appendChild(meta);
+
+  if (book.partner && book.partnerProfile) {
+    const pShort = PROFILES[book.partnerProfile]?.shortName || '';
+    const pStatus = (book.partner.readStatus || '').toLowerCase();
+    if (pStatus === 'leser nå' && !book.partner.isRead) {
+      const pTag = document.createElement('span');
+      pTag.className = 'partner-tag partner-tag--reading';
+      pTag.textContent = `${pShort} leser nå`;
+      card.appendChild(pTag);
+    } else if (book.partner.isRead) {
+      const pTag = document.createElement('span');
+      pTag.className = 'partner-tag';
+      pTag.textContent = `${pShort}: ✓${book.partner.rating ? ` ${formatStars(book.partner.rating)}` : ''}`;
+      card.appendChild(pTag);
+    }
+  }
 
   if (extraButton) {
     const btn = document.createElement('button');
@@ -869,7 +982,10 @@ function renderLibrary() {
   if (state.libMode === 'gallery') {
     const grid = document.createElement('div');
     grid.className = 'gallery-grid';
-    for (const b of list.slice(0, state.libraryLimit)) grid.appendChild(createBookCard(b));
+    const cardOpts = state.libTab === 'loaned'
+      ? (b) => ({ extraButton: { label: 'Levert tilbake ✓', onClick: () => markLoanReturned(b) } })
+      : () => ({});
+    for (const b of list.slice(0, state.libraryLimit)) grid.appendChild(createBookCard(b, cardOpts(b)));
     container.appendChild(grid);
     if (list.length > state.libraryLimit) {
       const moreBtn = document.createElement('button');
@@ -970,16 +1086,18 @@ function renderCleanupQueue() {
         ${reasons.includes('library-check') || reasons.includes('owner-status')
           ? `<button type="button" class="btn btn--primary btn--sm" data-c="own">Min egen</button>
              <button type="button" class="btn btn--ghost btn--sm" data-c="borrowed">Lånt / Digitalt</button>
-             <button type="button" class="btn btn--secondary btn--sm" data-c="return">Fjern / Ikke min</button>`
+             <button type="button" class="btn btn--secondary btn--sm" data-c="given">Gitt bort</button>`
           : ''}
         <button type="button" class="btn btn--ghost btn--sm" data-c="edit">Rediger / Fyll inn</button>
+        <button type="button" class="btn btn--ghost btn--sm" data-c="delete" style="color:var(--terra)">Slett rad</button>
       </div>
     `;
     const expTitle = book.originalTitle || book.editionTitle;
     row.querySelector('[data-c="own"]')?.addEventListener('click', () => store.patchBook(book.nr, { ownerStatus: 'Egen' }, expTitle));
     row.querySelector('[data-c="borrowed"]')?.addEventListener('click', () => store.patchBook(book.nr, { ownerStatus: 'Lånt / Digitalt' }, expTitle));
-    row.querySelector('[data-c="return"]')?.addEventListener('click', () => store.patchBook(book.nr, { ownerStatus: 'Returnert / Fjernet' }, expTitle));
+    row.querySelector('[data-c="given"]')?.addEventListener('click', () => store.patchBook(book.nr, { ownerStatus: 'Gitt bort' }, expTitle));
     row.querySelector('[data-c="edit"]')?.addEventListener('click', () => openEditModal(book));
+    row.querySelector('[data-c="delete"]')?.addEventListener('click', () => openRemoveBookModal(book));
     wrap.appendChild(row);
   }
 }
@@ -990,13 +1108,12 @@ function renderCleanupQueue() {
 async function startReading(book) {
   const patch = { readStatus: 'Leser nå' };
   if (!book.dateStarted) patch.dateStarted = getTodayOsloISO();
-  if (book.onReadingTable) patch.rawLoanOrTable = '';
+  if (book.onReadingTable) patch.onReadingTable = false;
   return store.patchBook(book.nr, patch, book.originalTitle || book.editionTitle, null, { queueOffline: true });
 }
 
 async function toggleReadingTable(book) {
-  const nextVal = book.onReadingTable ? '' : 'Lesebord';
-  return store.patchBook(book.nr, { rawLoanOrTable: nextVal }, book.originalTitle || book.editionTitle, null, { queueOffline: true });
+  return store.patchBook(book.nr, { onReadingTable: !book.onReadingTable }, book.originalTitle || book.editionTitle, null, { queueOffline: true });
 }
 
 function updateBodyModalLock() {
@@ -1039,7 +1156,7 @@ function renderDrawer(book) {
   const showOrig = book.originalTitle && book.originalTitle !== displayTitle;
   const loanLabel =
     book.ownerStatus.toLowerCase() === 'utlånt'
-      ? (book.loanedTo ? `Utlånt til ${book.loanedTo}${book.loanDate ? ` (${book.loanDate})` : ''}` : 'Utlånt (ukjent låntaker)')
+      ? (book.loanedTo ? `Utlånt til ${book.loanedTo}${book.loanDate ? ` (${book.loanDate})` : ''}${book.loanNote ? ` – ${book.loanNote}` : ''}` : 'Utlånt (ukjent låntaker)')
       : book.ownerStatus;
 
   wrap.innerHTML = '';
@@ -1057,6 +1174,8 @@ function renderDrawer(book) {
       <span class="status-tag ${book.isRead ? 'status-tag--read' : 'status-tag--reading'}">${book.isRead ? 'Lest' : esc(book.readStatus || 'Ulest')}</span>
       ${book.rating ? `<span class="status-tag" style="color:var(--gold)">${formatStars(book.rating)}</span>` : ''}
       ${book.onReadingTable ? '<span class="status-tag status-tag--reading">På Lesebordet</span>' : ''}
+      ${isGivenAway(book) ? '<span class="status-tag status-tag--given">Gitt bort</span>' : ''}
+      ${(book.ownerStatus || '').toLowerCase() === 'utlånt' ? `<span class="status-tag status-tag--loan">Utlånt${book.loanedTo ? `: ${esc(book.loanedTo)}` : ''}</span>` : ''}
     </div>
   `;
   hero.appendChild(info);
@@ -1070,20 +1189,49 @@ function renderDrawer(book) {
   actions.innerHTML = `
     ${!book.isRead && lowStatus !== 'leser nå' ? `<button class="btn btn--primary" data-a="start">${lowStatus === 'på pause' ? 'Fortsett lesing' : 'Start lesing'}</button>` : ''}
     <button class="btn btn--primary" data-a="finish">${book.isRead ? 'Logg gjenlesing ✓' : 'Ferdiglest ✓'}</button>
-    <button class="btn btn--secondary" data-a="table">${book.onReadingTable ? 'Ta av bordet' : '+ Lesebord'}</button>
+    ${!isGivenAway(book) ? `<button class="btn btn--secondary" data-a="table">${book.onReadingTable ? 'Ta av bordet' : '+ Lesebord'}</button>` : ''}
     ${!book.isRead && lowStatus !== 'ikke lest ferdig (dnf)' ? '<button class="btn btn--ghost" data-a="dnf">DNF</button>' : ''}
-    ${canLoan ? `<button class="btn btn--ghost" data-a="loan">${lowOwner === 'utlånt' ? 'Marker levert tilbake' : 'Utlånt til venn'}</button>` : ''}
+    ${canLoan ? `<button class="btn btn--ghost" data-a="loan">${lowOwner === 'utlånt' ? 'Levert tilbake ✓' : 'Lån ut…'}</button>` : ''}
+    ${lowOwner === 'utlånt' ? '<button class="btn btn--ghost" data-a="edit-loan">Endre lån</button>' : ''}
+    ${isGivenAway(book) ? '<button class="btn btn--secondary" data-a="restore-shelf">Legg tilbake i hylla</button>' : ''}
     <button class="btn btn--ghost" data-a="edit">Rediger</button>
+    <button class="btn btn--ghost" data-a="remove" style="color:var(--terra)">Gi bort / Slett…</button>
   `;
   actions.querySelector('[data-a="start"]')?.addEventListener('click', () => startReading(book));
   actions.querySelector('[data-a="finish"]').addEventListener('click', () => openFinishModal(book));
-  actions.querySelector('[data-a="table"]').addEventListener('click', () => toggleReadingTable(book));
+  actions.querySelector('[data-a="table"]')?.addEventListener('click', () => toggleReadingTable(book));
   actions.querySelector('[data-a="dnf"]')?.addEventListener('click', () => {
     store.patchBook(book.nr, { readStatus: 'Ikke lest ferdig (DNF)' }, book.originalTitle || book.editionTitle, null, { queueOffline: true });
   });
-  actions.querySelector('[data-a="loan"]')?.addEventListener('click', () => openLoanModal(book));
+  actions.querySelector('[data-a="loan"]')?.addEventListener('click', () => {
+    if (lowOwner === 'utlånt') markLoanReturned(book);
+    else openLoanModal(book, false);
+  });
+  actions.querySelector('[data-a="edit-loan"]')?.addEventListener('click', () => openLoanModal(book, true));
+  actions.querySelector('[data-a="restore-shelf"]')?.addEventListener('click', () => {
+    store.patchBook(book.nr, { ownerStatus: 'Egen' }, book.originalTitle || book.editionTitle);
+  });
   actions.querySelector('[data-a="edit"]').addEventListener('click', () => openEditModal(book));
+  actions.querySelector('[data-a="remove"]').addEventListener('click', () => openRemoveBookModal(book));
   wrap.appendChild(actions);
+
+  if (book.partner && book.partnerProfile) {
+    const pName = PROFILES[book.partnerProfile]?.fullName || 'Samboer';
+    const p = book.partner;
+    const parts = [];
+    if (p.isRead) parts.push(`Lest${p.dateRead ? ` (${p.dateRead})` : ''}`);
+    else if (p.readStatus) parts.push(p.readStatus);
+    else parts.push('Ulest');
+    if (p.rating) parts.push(formatStars(p.rating));
+    if (p.onReadingTable) parts.push('På lesebordet');
+    wrap.insertAdjacentHTML(
+      'beforeend',
+      `<div class="drawer-partner-box">
+        <strong>${esc(pName)}:</strong> ${esc(parts.join(' · '))}
+        ${p.readingNote ? `<div class="muted" style="margin-top:4px;white-space:pre-line">${esc(p.readingNote)}</div>` : ''}
+      </div>`
+    );
+  }
 
   const grid = document.createElement('div');
   grid.className = 'drawer-meta-grid';
@@ -1265,7 +1413,7 @@ function openFinishModal(book) {
         dateRead: chosenDate,
         dateStarted: '',
       };
-      if (book.onReadingTable) dirty.rawLoanOrTable = '';
+      if (book.onReadingTable) dirty.onReadingTable = false;
       if (newRating !== (book.rating || 0)) dirty.rating = newRating === 0 ? '' : newRating;
       if (nextTags !== book.tagsRaw) dirty.tagsRaw = nextTags;
       if (newNote !== (book.readingNote || '').trim()) dirty.readingNote = newNote;
@@ -1290,30 +1438,38 @@ function openFinishModal(book) {
   });
 }
 
-function openLoanModal(book) {
-  if (book.ownerStatus.toLowerCase() === 'utlånt') {
-    const ok = typeof window.confirm !== 'function' || window.confirm(`Markere «${getDisplayTitle(book)}» som levert tilbake?`);
-    if (!ok) return;
-    const prevLoan = book.rawLoanOrTable || '';
-    store.patchBook(book.nr, { ownerStatus: 'Egen', rawLoanOrTable: '' }, book.originalTitle || book.editionTitle)
-      .then((res) => {
-        if (res && res.ok) {
-          showToast('Boken er markert levert tilbake.', 'success', {
-            label: 'Angre',
-            onClick: () => store.patchBook(book.nr, { ownerStatus: 'Utlånt', rawLoanOrTable: prevLoan }, book.originalTitle || book.editionTitle),
-          });
-        }
-      });
+async function markLoanReturned(book) {
+  const prevLoan = book.loanRaw || '';
+  const prevLegacy = /^utlånt\s*:/i.test(book.rawLoanOrTable || '') ? book.rawLoanOrTable : null;
+  const patch = { ownerStatus: 'Egen', loanRaw: '' };
+  if (prevLegacy !== null) patch.rawLoanOrTable = '';
+  const res = await store.patchBook(book.nr, patch, book.originalTitle || book.editionTitle);
+  if (res && res.ok) {
+    showToast(`«${getDisplayTitle(book)}» er markert levert tilbake.`, 'success', {
+      label: 'Angre',
+      onClick: () => {
+        const undo = { ownerStatus: 'Utlånt', loanRaw: prevLoan };
+        if (prevLegacy !== null) undo.rawLoanOrTable = prevLegacy;
+        store.patchBook(book.nr, undo, book.originalTitle || book.editionTitle);
+      },
+    });
+  }
+}
+
+function openLoanModal(book, editExisting = false) {
+  if (!editExisting && book.ownerStatus.toLowerCase() === 'utlånt') {
+    markLoanReturned(book);
     return;
   }
-  openModal(`Lån ut: ${getDisplayTitle(book)}`, (body) => {
+  openModal(`${editExisting ? 'Endre utlån' : 'Lån ut'}: ${getDisplayTitle(book)}`, (body) => {
     body.innerHTML = `
       <form id="loan-form" class="form-grid">
-        <label class="span-2">Utlånt til (navn)<input name="borrower" required placeholder="F.eks. Marte" /></label>
-        <label class="span-2">Dato utlånt<input name="date" type="date" value="${getTodayOsloISO()}" /></label>
+        <label class="span-2">Utlånt til (navn)<input name="borrower" list="borrower-datalist" value="${esc(book.loanedTo || '')}" required placeholder="F.eks. Marte" /></label>
+        <label class="span-2">Dato utlånt<input name="date" type="date" value="${esc(book.loanDate || getTodayOsloISO())}" /></label>
+        <label class="span-2">Kommentar (valgfritt)<input name="note" value="${esc(book.loanNote || '')}" placeholder="F.eks. Lånt på hyttetur" /></label>
         <div class="span-2 form-actions">
           <button type="button" class="btn btn--ghost" id="btn-cancel-loan">Avbryt</button>
-          <button type="submit" class="btn btn--primary" id="btn-submit-loan">Marker som utlånt</button>
+          <button type="submit" class="btn btn--primary" id="btn-submit-loan">${editExisting ? 'Oppdater utlån' : 'Marker som utlånt'}</button>
         </div>
       </form>
     `;
@@ -1325,22 +1481,111 @@ function openLoanModal(book) {
       btn.textContent = 'Lagrer…';
       const name = body.querySelector('[name="borrower"]').value.trim();
       const d = body.querySelector('[name="date"]').value || getTodayOsloISO();
+      const note = body.querySelector('[name="note"]').value.trim();
       const res = await store.patchBook(
         book.nr,
-        { ownerStatus: 'Utlånt', rawLoanOrTable: `Utlånt: ${name} (${d})` },
+        { ownerStatus: 'Utlånt', loanRaw: formatLoanString(name, d, note) },
         book.originalTitle || book.editionTitle
       );
       if (res && res.ok) closeModal();
       else {
         btn.disabled = false;
-        btn.textContent = 'Marker som utlånt';
+        btn.textContent = editExisting ? 'Oppdater utlån' : 'Marker som utlånt';
+      }
+    });
+  });
+}
+
+function openRemoveBookModal(book) {
+  const m = book.readers?.moumi;
+  const bb = book.readers?.boubi;
+  const hasHistory = Boolean(m?.isRead || bb?.isRead || m?.rating || bb?.rating || m?.readingNote || bb?.readingNote);
+  const expTitle = book.originalTitle || book.editionTitle;
+
+  openModal(`Gi bort eller slett: ${getDisplayTitle(book)}`, (body) => {
+    body.innerHTML = `
+      <div class="remove-choices">
+        <div class="remove-choice-card">
+          <h4>📦 Gitt bort / ute av samlingen (behold lesehistorikk)</h4>
+          <p class="muted" style="font-size:0.84rem">Boka tas bort fra bokhyllene og forslag/lykkehjul, men all lesehistorikk, datoer og stjernevurderinger for både Moumi og Boubi beholdes i statistikken.</p>
+          <label>Valgfritt notat (f.eks. hvem som fikk den)<input type="text" id="give-away-note" placeholder="F.eks. Gitt bort til Anders (des. 2026)" /></label>
+          <div class="form-actions" style="justify-content:flex-start">
+            <button type="button" class="btn btn--primary" id="btn-mark-given" ${isGivenAway(book) ? 'disabled' : ''}>${isGivenAway(book) ? 'Allerede merket som gitt bort' : 'Merk som gitt bort'}</button>
+          </div>
+        </div>
+
+        <div class="remove-choice-card remove-choice-card--danger">
+          <h4>🗑️ Slett permanent fra Google Sheets</h4>
+          <p class="muted" style="font-size:0.84rem">Fjerner hele raden fra <code>Bokkatalog</code>. Bruk dette for feilregistreringer eller duplikater.</p>
+          ${hasHistory ? `
+            <p style="font-size:0.84rem;color:var(--terra);font-weight:600">Advarsel: ${m?.isRead && bb?.isRead ? 'Både Moumi og Boubi' : (m?.isRead ? 'Moumi' : 'Boubi')} har registrert lesehistorikk eller vurdering på denne boka! Vurder «Merk som gitt bort» over i stedet.</p>
+            <label class="check-inline" style="font-size:0.84rem">
+              <input type="checkbox" id="confirm-perm-delete" />
+              Jeg vil slette raden og all lesehistorikk permanent
+            </label>
+          ` : ''}
+          <div class="form-actions" style="justify-content:flex-start">
+            <button type="button" class="btn btn--danger" id="btn-perm-delete" ${hasHistory ? 'disabled' : ''}>Slett bok permanent</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const giveBtn = body.querySelector('#btn-mark-given');
+    giveBtn?.addEventListener('click', async () => {
+      giveBtn.disabled = true;
+      giveBtn.textContent = 'Lagrer…';
+      const noteText = body.querySelector('#give-away-note').value.trim();
+      const prevOwner = book.ownerStatus;
+      const prevLoan = book.loanRaw || '';
+      const prevNotes = book.notes || '';
+      const patch = { ownerStatus: 'Gitt bort', loanRaw: '' };
+      if (book.onReadingTable) patch.onReadingTable = false;
+      if (noteText) {
+        const entry = /^gitt bort/i.test(noteText) ? noteText : `Gitt bort: ${noteText}`;
+        patch.notes = prevNotes ? `${prevNotes}\n${entry}` : entry;
+      }
+      const res = await store.patchBook(book.nr, patch, expTitle);
+      if (res && res.ok) {
+        closeModal();
+        showToast(`«${getDisplayTitle(book)}» er merket som gitt bort (historikk bevart).`, 'success', {
+          label: 'Angre',
+          onClick: () => store.patchBook(book.nr, { ownerStatus: prevOwner, loanRaw: prevLoan, notes: prevNotes }, expTitle),
+        });
+      } else {
+        giveBtn.disabled = false;
+        giveBtn.textContent = 'Merk som gitt bort';
+      }
+    });
+
+    const delBtn = body.querySelector('#btn-perm-delete');
+    const chk = body.querySelector('#confirm-perm-delete');
+    if (chk && delBtn) {
+      chk.addEventListener('change', () => {
+        delBtn.disabled = !chk.checked;
+      });
+    }
+    delBtn?.addEventListener('click', async () => {
+      delBtn.disabled = true;
+      delBtn.textContent = 'Sletter…';
+      const res = await store.deleteBook(book.nr, expTitle);
+      if (res && res.ok) {
+        closeModal();
+        closeDrawer();
+        showToast(`Slettet «${getDisplayTitle(book)}» fra katalogen.`, 'info', res.deletedRaw ? {
+          label: 'Angre',
+          onClick: () => store.restoreDeletedBook(res.deletedRaw),
+        } : null);
+      } else {
+        delBtn.disabled = hasHistory && !chk?.checked;
+        delBtn.textContent = 'Slett bok permanent';
       }
     });
   });
 }
 
 function openEditModal(book) {
-  const OWNER_OPTS = ['Egen', 'Ønskeliste', 'Lånt / Digitalt', 'Utlånt', 'Bibliotekeksemplar (sjekk)', 'Returnert / Fjernet'];
+  const OWNER_OPTS = ['Egen', 'Utlånt', 'Gitt bort', 'Ønskeliste', 'Lånt / Digitalt', 'Bibliotekeksemplar (sjekk)', 'Returnert / Fjernet'];
   const GENDER_OPTS = ['Ukjent', 'Kvinne', 'Mann', 'Ikke-binær', 'Flere / Antologi'];
   const FORMAT_OPTS = ['Paperback', 'Hardcover', 'Digital', 'Lydbok'];
   const STATUS_OPTS = ['', 'Ulest', 'Leser nå', 'På pause', 'Lest', 'Ikke lest ferdig (DNF)'];
@@ -1475,19 +1720,29 @@ function openBingoModal(sq) {
 
 function openSettingsModal() {
   const cfg = store.config;
+  const activeProfile = store.getActiveProfile();
   openModal('Innstillinger & Google Sheets-kobling', (body) => {
     body.innerHTML = `
       <form id="settings-form" class="form-grid">
+        <label class="span-2">Aktiv leserprofil på denne enheten
+          <select name="activeProfile">
+            <option value="moumi" ${activeProfile === 'moumi' ? 'selected' : ''}>Moumi – Thomas</option>
+            <option value="boubi" ${activeProfile === 'boubi' ? 'selected' : ''}>Boubi – Emanuele</option>
+          </select>
+        </label>
+        <label>Årsmål – Moumi (bøker)
+          <input name="goalMoumi" type="number" min="1" max="500" value="${store.getAnnualGoal('moumi')}" />
+        </label>
+        <label>Årsmål – Boubi (bøker)
+          <input name="goalBoubi" type="number" min="1" max="500" value="${store.getAnnualGoal('boubi')}" />
+        </label>
         <label class="span-2">Google Apps Script Nettapp-URL (slutter på /exec)
           <input name="apiUrl" type="url" placeholder="https://script.google.com/macros/s/.../exec" value="${esc(cfg.apiUrl)}" />
         </label>
         <label class="span-2">Bokilla-nøkkel (minst 24 tegn, fra menyen Bokilla → Vis / Generer nøkkel)
           <input name="token" type="password" value="${esc(cfg.token)}" />
         </label>
-        <label>Årsmål (antall bøker)
-          <input name="annualGoal" type="number" min="1" max="500" value="${cfg.annualGoal || 35}" />
-        </label>
-        <label>Tema
+        <label class="span-2">Tema
           <select name="theme">
             <option value="light" ${cfg.theme === 'light' ? 'selected' : ''}>Lys Boksalong</option>
             <option value="dark" ${cfg.theme === 'dark' ? 'selected' : ''}>Mørk Leselampe</option>
@@ -1545,7 +1800,9 @@ function openSettingsModal() {
       e.preventDefault();
       const apiUrl = body.querySelector('[name="apiUrl"]').value.trim();
       const token = body.querySelector('[name="token"]').value.trim();
-      const annualGoal = Math.max(1, Number(body.querySelector('[name="annualGoal"]').value) || 35);
+      const nextProfile = body.querySelector('[name="activeProfile"]').value === 'boubi' ? 'boubi' : 'moumi';
+      const goalMoumi = Math.max(1, Number(body.querySelector('[name="goalMoumi"]').value) || 35);
+      const goalBoubi = Math.max(1, Number(body.querySelector('[name="goalBoubi"]').value) || 25);
       const theme = body.querySelector('[name="theme"]').value === 'dark' ? 'dark' : 'light';
 
       if (apiUrl && !isValidAppsScriptUrl(apiUrl)) {
@@ -1558,7 +1815,14 @@ function openSettingsModal() {
       }
 
       applyTheme(theme);
-      store.saveConfig({ apiUrl, token, annualGoal, theme });
+      store.saveConfig({
+        apiUrl,
+        token,
+        annualGoal: goalMoumi,
+        annualGoals: { moumi: goalMoumi, boubi: goalBoubi },
+        theme,
+      });
+      store.setActiveProfile(nextProfile);
       closeModal();
       if (store.isConfigured()) {
         await store.syncNow({ background: false, force: true });
@@ -1740,6 +2004,7 @@ function bindLookupAndAddForm() {
         coverUrl: String(fd.get('coverUrl') || '').trim(),
         notes: String(fd.get('notes') || '').trim(),
         rawLoanOrTable: fd.get('addToTable') ? 'Lesebord' : '',
+        onReadingTable: Boolean(fd.get('addToTable')),
       };
       const res = await store.addBook(fields, ensureReqId());
       if (res && res.ok) {
@@ -1758,6 +2023,15 @@ function bindLookupAndAddForm() {
 }
 
 function wireEvents() {
+  document.querySelectorAll('.profile-pill[data-profile]').forEach((b) => {
+    b.addEventListener('click', () => store.setActiveProfile(b.dataset.profile));
+  });
+  document.querySelectorAll('[data-lens]').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.insightsLens = b.dataset.lens;
+      renderInsightsView();
+    });
+  });
   document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => switchView(b.dataset.view)));
   document.querySelectorAll('[data-scope]').forEach((b) => b.addEventListener('click', () => {
     store.saveConfig({ scope: b.dataset.scope });

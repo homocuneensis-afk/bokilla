@@ -1,11 +1,13 @@
 /**
- * Bokilla – State store, QR pairing, stale-while-revalidate startup,
- * background-edit-resilient field-level PATCH sync, and safe localStorage wrapper.
+ * Bokilla – State store, QR pairing, dual-profile projection, stale-while-revalidate startup,
+ * background-edit-resilient field-level PATCH sync, deleteBook + Undo, and safe localStorage wrapper.
  */
 
 import {
+  READER_FIELD_HEADERS,
   normalizeBook,
   normalizeCatalog,
+  projectCatalogForProfile,
   serializePatchForSheet,
   bookToRawRow,
 } from './normalize.js';
@@ -19,7 +21,9 @@ const GAS_TIMEOUT_MS = 30000;
 export const DEFAULT_CONFIG = {
   apiUrl: '',
   token: '',
+  activeProfile: 'moumi',
   annualGoal: 35,
+  annualGoals: { moumi: 35, boubi: 25 },
   theme: 'light',
   scope: 'owned_physical',
 };
@@ -105,9 +109,6 @@ function generateRequestId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/**
- * Counts books whose meaningful fields changed between two catalog snapshots.
- */
 export function diffCatalogCount(prevBooks, nextBooks) {
   if (!prevBooks.length && nextBooks.length) return nextBooks.length;
   const byNr = new Map(prevBooks.map((b) => [b.nr, JSON.stringify(b)]));
@@ -129,10 +130,18 @@ export class Store {
     this.onEvent = onEvent;
     this.listeners = new Set();
 
-    this.config = { ...DEFAULT_CONFIG, ...(safeReadJSON(this.storage, CONFIG_KEY) || {}) };
+    const saved = safeReadJSON(this.storage, CONFIG_KEY) || {};
+    const goals = {
+      ...DEFAULT_CONFIG.annualGoals,
+      ...(saved.annualGoals || {}),
+    };
+    if (!saved.annualGoals && saved.annualGoal) {
+      goals.moumi = Math.max(1, Number(saved.annualGoal) || 35);
+    }
+    this.config = { ...DEFAULT_CONFIG, ...saved, annualGoals: goals };
     this.books = [];
     this.lastSyncAt = null;
-    this.syncStatus = 'preview'; // synced | syncing | preview | unconfigured | offline | error
+    this.syncStatus = 'preview';
     this.lastError = '';
     this.lastAutoSyncAttempt = 0;
     this.mutationSeq = 0;
@@ -153,6 +162,33 @@ export class Store {
     if (this.onEvent) this.onEvent({ type, message, ...extra });
   }
 
+  getActiveProfile() {
+    return this.config.activeProfile === 'boubi' ? 'boubi' : 'moumi';
+  }
+
+  setActiveProfile(profile) {
+    const next = profile === 'boubi' ? 'boubi' : 'moumi';
+    if (this.getActiveProfile() === next) return;
+    this.config = { ...this.config, activeProfile: next };
+    safeWriteJSON(this.storage, CONFIG_KEY, this.config);
+    this.books = projectCatalogForProfile(this.books, next);
+    this.emit('profile', { profile: next });
+  }
+
+  getAnnualGoal(profile = this.getActiveProfile()) {
+    const p = profile === 'boubi' ? 'boubi' : 'moumi';
+    const g = this.config.annualGoals?.[p];
+    if (g && Number.isFinite(Number(g))) return Math.max(1, Number(g));
+    return p === 'boubi' ? 25 : Math.max(1, Number(this.config.annualGoal) || 35);
+  }
+
+  setAnnualGoal(goal, profile = this.getActiveProfile()) {
+    const p = profile === 'boubi' ? 'boubi' : 'moumi';
+    const clean = Math.max(1, Math.round(Number(goal) || 35));
+    const annualGoals = { ...this.config.annualGoals, [p]: clean };
+    this.saveConfig({ annualGoals, ...(p === 'moumi' ? { annualGoal: clean } : {}) });
+  }
+
   isConfigured() {
     return isValidAppsScriptUrl(this.config.apiUrl) && String(this.config.token || '').trim().length >= 24;
   }
@@ -163,7 +199,15 @@ export class Store {
   }
 
   saveConfig(partial) {
-    this.config = { ...this.config, ...partial };
+    this.config = {
+      ...this.config,
+      ...partial,
+      annualGoals: {
+        ...DEFAULT_CONFIG.annualGoals,
+        ...(this.config.annualGoals || {}),
+        ...(partial.annualGoals || {}),
+      },
+    };
     safeWriteJSON(this.storage, CONFIG_KEY, this.config);
     this.emit('config');
   }
@@ -174,14 +218,9 @@ export class Store {
     safeWriteJSON(this.storage, CACHE_KEY, { books: rawRows, serverTime });
   }
 
-  /**
-   * Checks #connect=<base64url> fragment BEFORE rendering, validates apiUrl,
-   * persists credentials to localStorage, and strips location.hash immediately.
-   */
   consumeConnectHash() {
     if (typeof window === 'undefined' || !window.location.hash.startsWith('#connect=')) return false;
     const hash = window.location.hash;
-    // Always clear hash immediately so token never lingers in address bar
     try {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     } catch {
@@ -212,30 +251,28 @@ export class Store {
 
   async init() {
     this.consumeConnectHash();
+    const profile = this.getActiveProfile();
 
-    // 1. Instant 0.1s startup from localStorage cache
     const cached = safeReadJSON(this.storage, CACHE_KEY);
     if (cached && Array.isArray(cached.books) && cached.books.length > 0) {
-      this.books = normalizeCatalog(cached.books);
+      this.books = normalizeCatalog(cached.books, profile);
       this.lastSyncAt = cached.serverTime || null;
       this.syncStatus = this.isConfigured() ? (this.isOnline() ? 'synced' : 'offline') : 'preview';
       this.emit('cache');
     }
 
-    // 2. If configured, fetch live catalog from Apps Script
     if (this.isConfigured()) {
       await this.syncNow({ background: true });
       return;
     }
 
-    // 3. Otherwise try local preview snapshot (gitignored; only present locally)
     if (!this.books.length) {
       try {
         const resp = await this.fetchImpl('./data/local-preview.json', { cache: 'no-store' });
         if (resp.ok) {
           const data = await resp.json();
           const rawRows = Array.isArray(data) ? data : (data.books || []);
-          this.books = normalizeCatalog(rawRows);
+          this.books = normalizeCatalog(rawRows, profile);
           this.lastSyncAt = (data && data.serverTime) || new Date().toISOString();
           this.syncStatus = 'preview';
           this.emit('preview');
@@ -324,12 +361,13 @@ export class Store {
     if (!queue.length) return 0;
     const remaining = [];
     let flushed = 0;
+    const profile = this.getActiveProfile();
     for (const item of queue) {
       const res = await this.postGas(item.payload);
       if (res && res.ok && res.book) {
         flushed++;
         this.mutationSeq++;
-        const updatedBook = normalizeBook(res.book);
+        const updatedBook = normalizeBook(res.book, 0, profile);
         const idx = this.books.findIndex((b) => b.nr === item.nr || b.nr === updatedBook.nr);
         if (idx !== -1) this.books[idx] = updatedBook;
         else this.books.push(updatedBook);
@@ -384,7 +422,6 @@ export class Store {
           return false;
         }
 
-        // Discard stale list snapshot if a local mutation completed while list was in flight
         if (this.mutationSeq !== startSeq) {
           this.syncStatus = 'synced';
           this.emit('status');
@@ -392,7 +429,7 @@ export class Store {
         }
 
         const prevBooks = this.books;
-        const nextBooks = normalizeCatalog(res.books || []);
+        const nextBooks = normalizeCatalog(res.books || [], this.getActiveProfile());
         const changedCount = prevBooks.length ? diffCatalogCount(prevBooks, nextBooks) : nextBooks.length;
         this.lastSyncChangedCount = changedCount;
 
@@ -422,36 +459,32 @@ export class Store {
     return this.syncPromise;
   }
 
-  /**
-   * Field-level delta PATCH. Accepts canonical Book camelCase dirty fields ONLY.
-   * Preserves all untouched columns edited concurrently in Google Sheets.
-   * Handles nr < 0 (manually added row without Nr.) by passing expectedTitle and
-   * promoting the local book key to the returned permanent Nr.
-   */
   async patchBook(nr, dirtyFields, expectedTitle = '', serverMerge = null, options = {}) {
-    const patchFields = serializePatchForSheet(dirtyFields);
+    const profile = options.profile || this.getActiveProfile();
+    const patchFields = serializePatchForSheet(dirtyFields, profile);
     const hasServerMerge = Boolean(serverMerge && serverMerge.finishTransition);
     if (!Object.keys(patchFields).length && !hasServerMerge) {
       return { ok: true, book: this.books.find((b) => b.nr === nr) || null };
     }
 
-    // Preview mode (unconfigured local dev) — mutate local state & notify transparently
     if (!this.isConfigured()) {
       const idx = this.books.findIndex((b) => b.nr === nr);
       if (idx === -1) return { ok: false, code: 'NOT_FOUND', error: 'Fant ikke boken lokalt.' };
-      const cur = { ...this.books[idx] };
+      const cur = this.books[idx];
       const mergedRaw = { ...bookToRawRow(cur), ...patchFields };
       if (hasServerMerge) {
-        mergedRaw['Antall ganger lest'] = (cur.readCount || 0) + 1;
+        const rHeaders = READER_FIELD_HEADERS[profile];
+        const readerCur = cur.readers?.[profile] || cur;
+        mergedRaw[rHeaders.readCount] = (readerCur.readCount || 0) + 1;
         if (serverMerge.startDate && serverMerge.endDate && serverMerge.startDate <= serverMerge.endDate) {
           const entry = `Leseperiode: ${serverMerge.startDate}-${serverMerge.endDate}`;
-          const prevNote = String(mergedRaw['Lese-notat'] || '').trim();
+          const prevNote = String(mergedRaw[rHeaders.readingNote] || '').trim();
           if (!prevNote.includes(entry)) {
-            mergedRaw['Lese-notat'] = prevNote ? `${prevNote}\n${entry}` : entry;
+            mergedRaw[rHeaders.readingNote] = prevNote ? `${prevNote}\n${entry}` : entry;
           }
         }
       }
-      const updated = normalizeBook(mergedRaw, idx);
+      const updated = normalizeBook(mergedRaw, idx, this.getActiveProfile());
       this.books[idx] = updated;
       this.mutationSeq++;
       this.saveCache();
@@ -468,8 +501,8 @@ export class Store {
       patchFields,
     };
     if (nr < 0 && expectedTitle) payload.expectedTitle = expectedTitle;
-    if (hasServerMerge) payload.serverMerge = serverMerge;
-    if (options.expectedValues) payload.expectedValues = serializePatchForSheet(options.expectedValues);
+    if (hasServerMerge) payload.serverMerge = { ...serverMerge, profile };
+    if (options.expectedValues) payload.expectedValues = serializePatchForSheet(options.expectedValues, profile);
 
     if (!this.isOnline()) {
       if (options.queueOffline) {
@@ -499,7 +532,7 @@ export class Store {
 
     if (!res || !res.ok) {
       if (res && res.code === 'CONFLICT' && res.live) {
-        const liveBook = normalizeBook(res.live);
+        const liveBook = normalizeBook(res.live, 0, this.getActiveProfile());
         const idx = this.books.findIndex((b) => b.nr === nr || b.nr === liveBook.nr);
         if (idx !== -1) this.books[idx] = liveBook;
         this.emit('patch', { oldNr: nr, newNr: liveBook.nr });
@@ -513,7 +546,7 @@ export class Store {
       return res || { ok: false, code: 'ERROR', error: 'Ukjent feil.' };
     }
 
-    const updatedBook = normalizeBook(res.book);
+    const updatedBook = normalizeBook(res.book, 0, this.getActiveProfile());
     this.mutationSeq++;
     const idx = this.books.findIndex((b) => b.nr === nr || b.nr === updatedBook.nr);
     if (idx !== -1) {
@@ -527,13 +560,17 @@ export class Store {
     return { ok: true, book: updatedBook, oldNr: nr, newNr: updatedBook.nr };
   }
 
-  async addBook(canonicalFields, clientRequestId = generateRequestId()) {
-    const sheetFields = serializePatchForSheet(canonicalFields);
+  async addBook(canonicalFields, clientRequestId = generateRequestId(), preferredNr = null) {
+    const profile = this.getActiveProfile();
+    const sheetFields = serializePatchForSheet(canonicalFields, profile);
 
     if (!this.isConfigured()) {
       const maxNr = this.books.reduce((m, b) => (b.nr > m ? b.nr : m), 0);
-      const raw = { ...sheetFields, 'Nr.': maxNr + 1 };
-      const added = normalizeBook(raw);
+      const nrToUse = preferredNr && preferredNr > 0 && !this.books.some((b) => b.nr === preferredNr)
+        ? preferredNr
+        : maxNr + 1;
+      const raw = { ...sheetFields, 'Nr.': nrToUse };
+      const added = normalizeBook(raw, 0, profile);
       this.books.unshift(added);
       this.mutationSeq++;
       this.saveCache();
@@ -549,6 +586,7 @@ export class Store {
     }
 
     const payload = { action: 'addBook', clientRequestId, fields: sheetFields };
+    if (preferredNr && preferredNr > 0) payload.preferredNr = preferredNr;
     let res = await this.postGas(payload);
     if (res && res.code === 'NETWORK') {
       res = await this.postGas(payload);
@@ -558,9 +596,8 @@ export class Store {
       return res || { ok: false, code: 'ERROR', error: 'Ukjent feil.' };
     }
 
-    const added = normalizeBook(res.book);
+    const added = normalizeBook(res.book, 0, profile);
     this.mutationSeq++;
-    // Avoid duplicates if retry returned cached idempotent response
     const existingIdx = this.books.findIndex((b) => b.nr === added.nr);
     if (existingIdx !== -1) this.books[existingIdx] = added;
     else this.books.unshift(added);
@@ -568,5 +605,88 @@ export class Store {
     this.syncStatus = 'synced';
     this.emit('add');
     return { ok: true, book: added };
+  }
+
+  async deleteBook(nr, expectedTitle = '', clientRequestId = generateRequestId()) {
+    const existing = this.books.find((b) => b.nr === nr);
+    const deletedRaw = existing ? bookToRawRow(existing) : null;
+
+    if (!this.isConfigured()) {
+      if (!existing) return { ok: false, code: 'NOT_FOUND', error: 'Fant ikke boken lokalt.' };
+      this.books = this.books.filter((b) => b.nr !== nr);
+      this.mutationSeq++;
+      this.saveCache();
+      this.emit('delete', { nr });
+      this.notify('info', 'Slettet lokalt i forhåndsvisning.');
+      return { ok: true, deletedNr: nr, deletedRaw, preview: true };
+    }
+
+    if (!this.isOnline()) {
+      const msg = 'Krever nettforbindelse for å slette en bok fra Google Sheets.';
+      this.notify('error', msg);
+      return { ok: false, code: 'OFFLINE', error: msg };
+    }
+
+    const payload = { action: 'deleteBook', clientRequestId, nr, expectedTitle };
+    const res = await this.postGas(payload);
+    if (!res || !res.ok) {
+      this.notify('error', (res && res.error) || 'Kunne ikke slette boken.');
+      return res || { ok: false, code: 'ERROR', error: 'Ukjent feil.' };
+    }
+
+    this.books = this.books.filter((b) => b.nr !== nr);
+    this.mutationSeq++;
+    this.saveCache(res.serverTime || new Date().toISOString());
+    this.syncStatus = 'synced';
+    this.emit('delete', { nr });
+    return {
+      ok: true,
+      deletedNr: nr,
+      deletedRaw: res.deletedBook || deletedRaw,
+    };
+  }
+
+  async restoreDeletedBook(rawRow, clientRequestId = generateRequestId()) {
+    if (!rawRow || typeof rawRow !== 'object') {
+      return { ok: false, code: 'INVALID_ROW', error: 'Mangler bokdata å gjenopprette.' };
+    }
+    const profile = this.getActiveProfile();
+    const preferredNr = Number(rawRow['Nr.']) > 0 ? Math.trunc(Number(rawRow['Nr.'])) : null;
+
+    if (!this.isConfigured()) {
+      const restored = normalizeBook(rawRow, 0, profile);
+      if (!this.books.some((b) => b.nr === restored.nr)) {
+        this.books.unshift(restored);
+      }
+      this.mutationSeq++;
+      this.saveCache();
+      this.emit('add');
+      this.notify('success', 'Gjenopprettet boken lokalt.');
+      return { ok: true, book: restored, preview: true };
+    }
+
+    if (!this.isOnline()) {
+      const msg = 'Krever nettforbindelse for å gjenopprette boken i Google Sheets.';
+      this.notify('error', msg);
+      return { ok: false, code: 'OFFLINE', error: msg };
+    }
+
+    const payload = { action: 'addBook', clientRequestId, fields: rawRow };
+    if (preferredNr) payload.preferredNr = preferredNr;
+    const res = await this.postGas(payload);
+    if (!res || !res.ok) {
+      this.notify('error', (res && res.error) || 'Kunne ikke gjenopprette boken.');
+      return res || { ok: false, code: 'ERROR', error: 'Ukjent feil.' };
+    }
+    const restored = normalizeBook(res.book, 0, profile);
+    this.mutationSeq++;
+    const existingIdx = this.books.findIndex((b) => b.nr === restored.nr);
+    if (existingIdx !== -1) this.books[existingIdx] = restored;
+    else this.books.unshift(restored);
+    this.saveCache(res.serverTime || new Date().toISOString());
+    this.syncStatus = 'synced';
+    this.emit('add');
+    this.notify('success', 'Boken ble gjenopprettet i Google Sheets.');
+    return { ok: true, book: restored };
   }
 }

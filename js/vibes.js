@@ -127,7 +127,7 @@ export function buildTasteProfile(books) {
 
   for (const b of liked) {
     if (b.genre) genreCounts.set(b.genre, (genreCounts.get(b.genre) || 0) + 1);
-    if (b.origLang) langCounts.set(b.origLang, (langCounts.get(b.origLang) || 0) + 1);
+    if (b.originalLanguage) langCounts.set(b.originalLanguage, (langCounts.get(b.originalLanguage) || 0) + 1);
     for (const tok of String(b.subtheme || '').split(/[/,;]+/).map((t) => t.trim().toLowerCase()).filter((t) => t.length >= 3)) {
       subTokens.set(tok, (subTokens.get(tok) || 0) + 1);
     }
@@ -144,7 +144,7 @@ export function profileBookVibe(book, tasteProfile = null) {
   let tasteBoost = 0;
   if (tasteProfile && tasteProfile.likedCount > 0) {
     if (book.genre && tasteProfile.genreCounts.has(book.genre)) tasteBoost += 2;
-    if (book.origLang && tasteProfile.langCounts.has(book.origLang)) tasteBoost += 1.5;
+    if (book.originalLanguage && tasteProfile.langCounts.has(book.originalLanguage)) tasteBoost += 1.5;
     for (const tok of String(book.subtheme || '').split(/[/,;]+/).map((t) => t.trim().toLowerCase())) {
       if (tasteProfile.subTokens.has(tok)) tasteBoost += 1.5;
     }
@@ -167,7 +167,7 @@ export function getVibeRecommendations(books, { season = '', mood = '', tempo = 
     const rs = (b.readStatus || '').toLowerCase();
     if (rs === 'ikke lest ferdig (dnf)' || rs === 'leser nå') return false;
     const os = (b.ownerStatus || '').toLowerCase();
-    if (os === 'utlånt' || os === 'returnert / fjernet' || os === 'ønskeliste') return false;
+    if (os === 'utlånt' || os === 'gitt bort' || os === 'returnert / fjernet' || os === 'ønskeliste') return false;
     if (!includeNonPhysical && !b.isPhysicalFormat) return false;
     return true;
   });

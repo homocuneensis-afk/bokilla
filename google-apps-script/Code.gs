@@ -6,12 +6,12 @@
  * 2. doGet(?action=ping) er uautentisert helsesjekk (nøkkelen sendes aldri i URL).
  * 3. list er strengt skrivebeskyttet (ingen ScriptLock / ingen skriving under lesing).
  *    Rader lagt inn manuelt uten Nr. (men med tittel) returneres med Nr.: -rowIndex.
- * 4. patchBook, addBook og onEdit bruker ScriptLock + feltnivå-delta + tillatelsesliste.
+ * 4. patchBook, addBook, deleteBook og onEdit bruker ScriptLock + feltnivå-delta + tillatelsesliste.
  *    Info-status (formelkolonne O) og Nr. kan aldri overskrives av patchBook.
  * 5. Formelinjeksjon hindres (ledende ' foran strenger som starter med = + - @ \t \r).
  * 6. ISBN formateres som ren tekst (@) for å bevare ledende nuller.
- * 7. addBook skanner faktiske bokrader (Nr./Originaltittel/Utgavetittel) slik at
- *    forhåndsutfylt O2:O1000-formel ikke får appendRow til å hoppe til rad 1001.
+ * 7. addBook skanner faktiske bokrader slik at forhåndsutfylt O2:O1000-formel ikke får appendRow til å hoppe til rad 1001.
+ * 8. Støtter to leserprofiler (Moumi & Boubi) på samme rad + trygg sletting (deleteBook).
  */
 
 const SHEET_NAME = 'Bokkatalog';
@@ -21,14 +21,32 @@ const TIMEZONE = 'Europe/Oslo';
 const HEADER_NR = 'Nr.';
 const HEADER_ORIG_TITLE = 'Originaltittel';
 const HEADER_ED_TITLE = 'Utgavetittel';
-const HEADER_READ_CHECK = 'Lest (avkryss)';
-const HEADER_READ_STATUS = 'Lesestatus';
-const HEADER_DATE_READ = 'Dato lest';
-const HEADER_DATE_STARTED = 'Dato startet';
-const HEADER_READ_COUNT = 'Antall ganger lest';
-const HEADER_READING_NOTE = 'Lese-notat';
 const HEADER_INFO_STATUS = 'Info-status';
 const HEADER_ISBN = 'ISBN';
+
+const PROFILE_HEADER_SETS = {
+  moumi: {
+    check: 'Lest (avkryss)',
+    status: 'Lesestatus',
+    dateRead: 'Dato lest',
+    dateStarted: 'Dato startet',
+    count: 'Antall ganger lest',
+    note: 'Lese-notat',
+  },
+  boubi: {
+    check: 'Lest (Boubi)',
+    status: 'Lesestatus (Boubi)',
+    dateRead: 'Dato lest (Boubi)',
+    dateStarted: 'Dato startet (Boubi)',
+    count: 'Antall ganger lest (Boubi)',
+    note: 'Lese-notat (Boubi)',
+  },
+};
+
+const BOOLEAN_HEADERS = new Set([
+  'Lest (avkryss)',
+  'Lest (Boubi)',
+]);
 
 const WRITABLE_HEADERS = new Set([
   'Hylle / Plassering',
@@ -59,6 +77,16 @@ const WRITABLE_HEADERS = new Set([
   'Omslag-URL',
   'Dato startet',
   'Lesebord / Utlån',
+  'Utlån',
+  'Lesebord (Moumi)',
+  'Lest (Boubi)',
+  'Lesestatus (Boubi)',
+  'Dato startet (Boubi)',
+  'Dato lest (Boubi)',
+  'Antall ganger lest (Boubi)',
+  'Vurdering (Boubi)',
+  'Lese-notat (Boubi)',
+  'Lesebord (Boubi)',
 ]);
 
 const NUMERIC_HEADERS = new Set([
@@ -66,9 +94,16 @@ const NUMERIC_HEADERS = new Set([
   'Antall ganger lest',
   'Vurdering (★)',
   'Sidetall',
+  'Antall ganger lest (Boubi)',
+  'Vurdering (Boubi)',
 ]);
 
-const DATE_HEADERS = new Set(['Dato lest', 'Dato startet']);
+const DATE_HEADERS = new Set([
+  'Dato lest',
+  'Dato startet',
+  'Dato lest (Boubi)',
+  'Dato startet (Boubi)',
+]);
 
 function onOpen() {
   SpreadsheetApp.getUi()
@@ -76,7 +111,7 @@ function onOpen() {
     .addItem('Vis / Generer nøkkel', 'setupBokillaToken')
     .addItem('Roter nøkkel (lag ny)', 'rotateBokillaToken')
     .addSeparator()
-    .addItem('Sikre filter over alle kolonner (A:AD)', 'repairFilterWidth')
+    .addItem('Sikre filter over alle kolonner', 'repairFilterWidth')
     .addToUi();
   ensureFullWidthFilter_(getSheet_());
 }
@@ -84,12 +119,16 @@ function onOpen() {
 function repairFilterWidth() {
   const sheet = getSheet_();
   ensureFullWidthFilter_(sheet);
-  SpreadsheetApp.getUi().alert('Filter oppdatert', 'Filteret dekker nå alle kolonner og rader i Bokkatalog, slik at sortering alltid flytter hele raden samlet.', SpreadsheetApp.getUi().ButtonSet.OK);
+  SpreadsheetApp.getUi().alert(
+    'Filter oppdatert',
+    'Filteret dekker nå alle kolonner og rader i Bokkatalog, slik at sortering alltid flytter hele raden samlet.',
+    SpreadsheetApp.getUi().ButtonSet.OK
+  );
 }
 
 /**
  * Ensures the sheet's BasicFilter always spans ALL columns (A..lastCol) and all rows,
- * preventing partial-column sorts (e.g. A:V sorted while W:AD stays frozen).
+ * preventing partial-column sorts.
  */
 function ensureFullWidthFilter_(sheet) {
   try {
@@ -181,7 +220,7 @@ function getHeaderMap_(sheet) {
   const headers = raw.map(h => String(h || '').trim());
   const map = {};
   headers.forEach((h, idx) => {
-    if (h) map[h] = idx + 1; // 1-based column index
+    if (h) map[h] = idx + 1;
   });
   return { headers, map };
 }
@@ -204,12 +243,9 @@ function formatCellValue_(header, val, tz) {
   if (val === null || val === undefined || val === '') return '';
   const zone = tz || TIMEZONE;
   if (val instanceof Date && !isNaN(val.getTime())) {
-    if (DATE_HEADERS.has(header)) {
-      return Utilities.formatDate(val, zone, 'yyyy-MM-dd');
-    }
     return Utilities.formatDate(val, zone, 'yyyy-MM-dd');
   }
-  if (header === HEADER_READ_CHECK) {
+  if (BOOLEAN_HEADERS.has(header)) {
     if (typeof val === 'boolean') return val;
     const s = String(val).trim().toLowerCase();
     return s === 'true' || s === 'ja' || s === 'x' || s === '1';
@@ -218,8 +254,10 @@ function formatCellValue_(header, val, tz) {
 }
 
 function sanitizeForSheet_(header, val) {
-  if (val === null || val === undefined || val === '') return '';
-  if (header === HEADER_READ_CHECK) {
+  if (val === null || val === undefined || val === '') {
+    return BOOLEAN_HEADERS.has(header) ? false : '';
+  }
+  if (BOOLEAN_HEADERS.has(header)) {
     return val === true || String(val).trim().toLowerCase() === 'true';
   }
   if (header === HEADER_ISBN) {
@@ -240,7 +278,6 @@ function sanitizeForSheet_(header, val) {
     return '';
   }
   const str = String(val);
-  // Prevent formula injection
   if (/^[=+\-@\t\r]/.test(str)) {
     return "'" + str;
   }
@@ -249,7 +286,7 @@ function sanitizeForSheet_(header, val) {
 
 function needsTextFormat_(header, val) {
   if (header === HEADER_ISBN) return true;
-  if (header === HEADER_READ_CHECK || NUMERIC_HEADERS.has(header) || DATE_HEADERS.has(header)) return false;
+  if (BOOLEAN_HEADERS.has(header) || NUMERIC_HEADERS.has(header) || DATE_HEADERS.has(header)) return false;
   const s = String(val || '').trim();
   if (!s) return false;
   return /^0\d+/.test(s) || /^[\d\s.,:\/+\-]+$/.test(s);
@@ -289,7 +326,11 @@ function findLastDataRow_(sheet, map, headerCount) {
   const totalCols = headerCount || sheet.getLastColumn();
   if (totalCols < 1) return 1;
   const infoCol = map[HEADER_INFO_STATUS] || -1;
-  const checkCol = map[HEADER_READ_CHECK] || -1;
+  const boolCols = new Set();
+  BOOLEAN_HEADERS.forEach(h => {
+    if (map[h]) boolCols.add(map[h]);
+  });
+
   const vals = sheet.getRange(2, 1, lastRow - 1, totalCols).getValues();
   for (let r = vals.length - 1; r >= 0; r--) {
     const row = vals[r];
@@ -297,7 +338,7 @@ function findLastDataRow_(sheet, map, headerCount) {
       const col1 = c + 1;
       if (col1 === infoCol) continue;
       const v = row[c];
-      if (col1 === checkCol) {
+      if (boolCols.has(col1) || v === false) {
         if (v === true || String(v).trim().toLowerCase() === 'true') return r + 2;
         continue;
       }
@@ -320,6 +361,18 @@ function copyInfoFormulaIfNeeded_(sheet, map, targetRow) {
   }
 }
 
+function copyCheckboxValidationIfNeeded_(sheet, map, targetRow) {
+  if (targetRow < 2) return;
+  BOOLEAN_HEADERS.forEach(h => {
+    const col = map[h];
+    if (!col) return;
+    const cell = sheet.getRange(targetRow, col);
+    if (cell.getDataValidation()) return;
+    const rule = SpreadsheetApp.newDataValidation().requireCheckbox().build();
+    cell.setDataValidation(rule);
+  });
+}
+
 function mergeLeseperiodeServer_(existingNote, startDate, endDate) {
   const existing = String(existingNote || '').trim();
   const s = String(startDate || '').trim();
@@ -332,6 +385,64 @@ function mergeLeseperiodeServer_(existingNote, startDate, endDate) {
   return existing ? existing + '\n' + entry : entry;
 }
 
+function findTargetRow_(sheet, map, headers, lastDataRow, targetNrRaw, expectedTitle) {
+  const nrCol = map[HEADER_NR];
+  const origCol = map[HEADER_ORIG_TITLE];
+  const edCol = map[HEADER_ED_TITLE];
+  const targetNr = !isNaN(Number(targetNrRaw)) ? Math.trunc(Number(targetNrRaw)) : NaN;
+
+  if (targetNr < 0) {
+    const allRows = lastDataRow >= 2 ? sheet.getRange(2, 1, lastDataRow - 1, headers.length).getValues() : [];
+    const guessIdx = Math.abs(targetNr) - 2;
+    const rowMatchesTitle = (rVals) => {
+      if (!expectedTitle) return false;
+      const t1 = origCol ? String(rVals[origCol - 1] || '').trim() : '';
+      const t2 = edCol ? String(rVals[edCol - 1] || '').trim() : '';
+      return t1 === expectedTitle || t2 === expectedTitle;
+    };
+    const isBlankNr = (rVals) => parsePositiveNr_(rVals[nrCol - 1]) === 0;
+
+    if (guessIdx >= 0 && guessIdx < allRows.length && isBlankNr(allRows[guessIdx]) && rowMatchesTitle(allRows[guessIdx])) {
+      return { ok: true, matchedRowIdx: guessIdx, needsStampNr: true, targetNr };
+    }
+    const blankMatches = [];
+    const stampedMatches = [];
+    for (let i = 0; i < allRows.length; i++) {
+      if (rowMatchesTitle(allRows[i])) {
+        if (isBlankNr(allRows[i])) blankMatches.push(i);
+        else stampedMatches.push(i);
+      }
+    }
+    if (blankMatches.length > 1) {
+      return { ok: false, code: 'AMBIGUOUS_MATCH', error: 'Flere rader uten Nr. har samme tittel. Fyll inn unikt Nr. i Google Sheets først.' };
+    }
+    if (blankMatches.length === 1) {
+      return { ok: true, matchedRowIdx: blankMatches[0], needsStampNr: true, targetNr };
+    }
+    if (stampedMatches.length > 0) {
+      return { ok: false, code: 'STALE_ID', error: 'Raden fikk nettopp tildelt et Nr. i Google Sheets – oppdaterer listen.' };
+    }
+    return { ok: false, code: 'NOT_FOUND', error: 'Fant ikke den manuelle raden i Google Sheets.' };
+  }
+
+  if (!isNaN(targetNr) && targetNr > 0) {
+    const nrVals = lastDataRow >= 2 ? sheet.getRange(2, nrCol, lastDataRow - 1, 1).getValues() : [];
+    const hits = [];
+    for (let i = 0; i < nrVals.length; i++) {
+      if (parsePositiveNr_(nrVals[i][0]) === targetNr) hits.push(i);
+    }
+    if (hits.length === 0) {
+      return { ok: false, code: 'NOT_FOUND', error: 'Rad med Nr. ' + targetNr + ' ble ikke funnet.' };
+    }
+    if (hits.length > 1) {
+      return { ok: false, code: 'DUPLICATE_NR', error: 'Flere rader deler Nr. ' + targetNr + '. Rett opp duplikatet i Google Sheets først.' };
+    }
+    return { ok: true, matchedRowIdx: hits[0], needsStampNr: false, targetNr };
+  }
+
+  return { ok: false, code: 'INVALID_NR', error: 'Ugyldig Nr.: ' + targetNrRaw };
+}
+
 function jsonResponse_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
@@ -342,7 +453,7 @@ function jsonResponse_(obj) {
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) || 'ping';
   if (action === 'ping') {
-    return jsonResponse_({ ok: true, app: 'Bokilla', version: '1.0' });
+    return jsonResponse_({ ok: true, app: 'Bokilla', version: '3.0' });
   }
   return jsonResponse_({ ok: false, code: 'USE_POST', error: 'Bruk POST med nøkkel i body for dataoperasjoner.' });
 }
@@ -364,15 +475,10 @@ function doPost(e) {
 
   const action = String(body.action || '');
   try {
-    if (action === 'list') {
-      return jsonResponse_(handleList_());
-    }
-    if (action === 'addBook') {
-      return jsonResponse_(handleAddBook_(body));
-    }
-    if (action === 'patchBook') {
-      return jsonResponse_(handlePatchBook_(body));
-    }
+    if (action === 'list') return jsonResponse_(handleList_());
+    if (action === 'addBook') return jsonResponse_(handleAddBook_(body));
+    if (action === 'patchBook') return jsonResponse_(handlePatchBook_(body));
+    if (action === 'deleteBook') return jsonResponse_(handleDeleteBook_(body));
     return jsonResponse_({ ok: false, code: 'UNKNOWN_ACTION', error: 'Ukjent handling: ' + action });
   } catch (err) {
     return jsonResponse_({ ok: false, code: 'SERVER_ERROR', error: String(err && err.message || err) });
@@ -380,7 +486,7 @@ function doPost(e) {
 }
 
 /**
- * Strictly READ-ONLY list handler (no ScriptLock, no writes).
+ * Strictly READ-ONLY list handler.
  */
 function handleList_() {
   const lock = LockService.getScriptLock();
@@ -396,7 +502,6 @@ function handleList_() {
       for (let i = 0; i < data.length; i++) {
         const sheetRow = i + 2;
         const rowObj = rowToObject_(headers, data[i], sheetRow, tz);
-        // Include rows with a positive Nr. or at least a title
         if (rowObj[HEADER_NR] > 0 || hasTitle_(rowObj)) {
           books.push(rowObj);
         }
@@ -425,9 +530,7 @@ function handleAddBook_(body) {
     const scriptCache = CacheService.getScriptCache();
     if (reqId) {
       const cached = scriptCache.get('add_' + reqId);
-      if (cached) {
-        return JSON.parse(cached);
-      }
+      if (cached) return JSON.parse(cached);
     }
 
     const sheet = getSheet_();
@@ -441,12 +544,27 @@ function handleAddBook_(body) {
     if (targetRow > sheet.getMaxRows()) {
       sheet.insertRowsAfter(sheet.getMaxRows(), 100);
     }
-    const newNr = findMaxNr_(sheet, nrCol, lastDataRow) + 1;
-    const fields = body.fields || {};
 
+    let newNr = findMaxNr_(sheet, nrCol, lastDataRow) + 1;
+    const preferredNr = parsePositiveNr_(body.preferredNr);
+    if (preferredNr > 0 && lastDataRow >= 2) {
+      const nrVals = sheet.getRange(2, nrCol, lastDataRow - 1, 1).getValues();
+      const exists = nrVals.some(r => parsePositiveNr_(r[0]) === preferredNr);
+      if (!exists) newNr = preferredNr;
+    } else if (preferredNr > 0) {
+      newNr = preferredNr;
+    }
+
+    const fields = body.fields || {};
     const infoCol = map[HEADER_INFO_STATUS] || -1;
     const rowArr = new Array(headers.length).fill('');
     rowArr[nrCol - 1] = newNr;
+
+    // Initialize boolean checkbox columns to false unless explicitly set
+    BOOLEAN_HEADERS.forEach(h => {
+      const col = map[h];
+      if (col) rowArr[col - 1] = false;
+    });
 
     Object.keys(fields).forEach(h => {
       const trimmed = String(h).trim();
@@ -459,7 +577,6 @@ function handleAddBook_(body) {
       rowArr[col - 1] = sanitizeForSheet_(trimmed, fields[h]);
     });
 
-    // Write contiguous slices around the Info-status formula column
     if (infoCol > 0 && infoCol <= headers.length) {
       if (infoCol > 1) {
         sheet.getRange(targetRow, 1, 1, infoCol - 1).setValues([rowArr.slice(0, infoCol - 1)]);
@@ -472,6 +589,7 @@ function handleAddBook_(body) {
     }
 
     copyInfoFormulaIfNeeded_(sheet, map, targetRow);
+    copyCheckboxValidationIfNeeded_(sheet, map, targetRow);
     ensureFullWidthFilter_(sheet);
     SpreadsheetApp.flush();
 
@@ -481,9 +599,7 @@ function handleAddBook_(body) {
       book: rowToObject_(headers, freshValues, targetRow, tz),
       serverTime: new Date().toISOString(),
     };
-    if (reqId) {
-      scriptCache.put('add_' + reqId, JSON.stringify(resp), 600);
-    }
+    if (reqId) scriptCache.put('add_' + reqId, JSON.stringify(resp), 600);
     return resp;
   } finally {
     lock.releaseLock();
@@ -503,88 +619,26 @@ function handlePatchBook_(body) {
     const scriptCache = CacheService.getScriptCache();
     if (reqId) {
       const cached = scriptCache.get('patch_' + reqId);
-      if (cached) {
-        return JSON.parse(cached);
-      }
+      if (cached) return JSON.parse(cached);
     }
 
     const sheet = getSheet_();
     const tz = getSpreadsheetTimeZone_();
     const { headers, map } = getHeaderMap_(sheet);
     const nrCol = map[HEADER_NR];
-    const origCol = map[HEADER_ORIG_TITLE];
-    const edCol = map[HEADER_ED_TITLE];
     if (!nrCol) throw new Error('Mangler kolonnen "' + HEADER_NR + '".');
 
     const lastDataRow = findLastDataRow_(sheet, map, headers.length);
-    const targetNrRaw = Number(body.nr);
-    const targetNr = !isNaN(targetNrRaw) ? Math.trunc(targetNrRaw) : NaN;
     const expectedTitle = String(body.expectedTitle || '').trim();
+    const found = findTargetRow_(sheet, map, headers, lastDataRow, body.nr, expectedTitle);
+    if (!found.ok) return found;
 
-    let matchedRowIdx = -1; // 0-based index from row 2
-    let needsStampNr = false;
-
-    if (targetNr < 0) {
-      const allRows = lastDataRow >= 2 ? sheet.getRange(2, 1, lastDataRow - 1, headers.length).getValues() : [];
-      const guessIdx = Math.abs(targetNr) - 2;
-      const rowMatchesTitle = (rVals) => {
-        if (!expectedTitle) return false;
-        const t1 = origCol ? String(rVals[origCol - 1] || '').trim() : '';
-        const t2 = edCol ? String(rVals[edCol - 1] || '').trim() : '';
-        return t1 === expectedTitle || t2 === expectedTitle;
-      };
-      const isBlankNr = (rVals) => parsePositiveNr_(rVals[nrCol - 1]) === 0;
-
-      if (guessIdx >= 0 && guessIdx < allRows.length && isBlankNr(allRows[guessIdx]) && rowMatchesTitle(allRows[guessIdx])) {
-        matchedRowIdx = guessIdx;
-        needsStampNr = true;
-      } else {
-        const blankMatches = [];
-        const stampedMatches = [];
-        for (let i = 0; i < allRows.length; i++) {
-          if (rowMatchesTitle(allRows[i])) {
-            if (isBlankNr(allRows[i])) blankMatches.push(i);
-            else stampedMatches.push(i);
-          }
-        }
-        if (blankMatches.length > 1) {
-          return { ok: false, code: 'AMBIGUOUS_MATCH', error: 'Flere rader uten Nr. har samme tittel. Fyll inn unikt Nr. i Google Sheets først.' };
-        }
-        if (blankMatches.length === 1) {
-          matchedRowIdx = blankMatches[0];
-          needsStampNr = true;
-        } else if (stampedMatches.length > 0) {
-          return { ok: false, code: 'STALE_ID', error: 'Raden fikk nettopp tildelt et Nr. i Google Sheets – oppdaterer listen.' };
-        } else {
-          return { ok: false, code: 'NOT_FOUND', error: 'Fant ikke den manuelle raden i Google Sheets.' };
-        }
-      }
-    } else if (!isNaN(targetNr) && targetNr > 0) {
-      const nrVals = lastDataRow >= 2 ? sheet.getRange(2, nrCol, lastDataRow - 1, 1).getValues() : [];
-      const hits = [];
-      for (let i = 0; i < nrVals.length; i++) {
-        if (parsePositiveNr_(nrVals[i][0]) === targetNr) {
-          hits.push(i);
-        }
-      }
-      if (hits.length === 0) {
-        return { ok: false, code: 'NOT_FOUND', error: 'Rad med Nr. ' + targetNr + ' ble ikke funnet.' };
-      }
-      if (hits.length > 1) {
-        return { ok: false, code: 'DUPLICATE_NR', error: 'Flere rader deler Nr. ' + targetNr + '. Rett opp duplikatet i Google Sheets først.' };
-      }
-      matchedRowIdx = hits[0];
-    } else {
-      return { ok: false, code: 'INVALID_NR', error: 'Ugyldig Nr.: ' + body.nr };
-    }
-
-    const sheetRow = matchedRowIdx + 2;
-    if (needsStampNr) {
+    const sheetRow = found.matchedRowIdx + 2;
+    if (found.needsStampNr) {
       const newNr = findMaxNr_(sheet, nrCol, lastDataRow) + 1;
       sheet.getRange(sheetRow, nrCol).setValue(newNr);
     }
 
-    // Read live row BEFORE writing patchFields (preserves live start date, read state & conflict check)
     const liveRow = sheet.getRange(sheetRow, 1, 1, headers.length).getValues()[0];
     const patchFields = body.patchFields || {};
     const expectedValues = body.expectedValues || null;
@@ -611,17 +665,21 @@ function handlePatchBook_(body) {
       }
     }
 
-    const startCol = map[HEADER_DATE_STARTED];
-    const readCol = map[HEADER_READ_CHECK];
-    const statusCol = map[HEADER_READ_STATUS];
-    const dateCol = map[HEADER_DATE_READ];
-    const countCol = map[HEADER_READ_COUNT];
-    const noteCol = map[HEADER_READING_NOTE];
+    const serverMerge = body.serverMerge || {};
+    const profileKey = serverMerge.profile === 'boubi' ? 'boubi' : 'moumi';
+    const pHeaders = PROFILE_HEADER_SETS[profileKey];
 
-    const liveStart = startCol ? String(formatCellValue_(HEADER_DATE_STARTED, liveRow[startCol - 1], tz) || '').trim() : '';
-    const liveAlreadyRead = (readCol && formatCellValue_(HEADER_READ_CHECK, liveRow[readCol - 1], tz) === true)
+    const startCol = map[pHeaders.dateStarted];
+    const readCol = map[pHeaders.check];
+    const statusCol = map[pHeaders.status];
+    const dateCol = map[pHeaders.dateRead];
+    const countCol = map[pHeaders.count];
+    const noteCol = map[pHeaders.note];
+
+    const liveStart = startCol ? String(formatCellValue_(pHeaders.dateStarted, liveRow[startCol - 1], tz) || '').trim() : '';
+    const liveAlreadyRead = (readCol && formatCellValue_(pHeaders.check, liveRow[readCol - 1], tz) === true)
       || (statusCol && String(liveRow[statusCol - 1] || '').trim().toLowerCase() === 'lest');
-    const liveDateRead = dateCol ? String(formatCellValue_(HEADER_DATE_READ, liveRow[dateCol - 1], tz) || '').trim() : '';
+    const liveDateRead = dateCol ? String(formatCellValue_(pHeaders.dateRead, liveRow[dateCol - 1], tz) || '').trim() : '';
     const liveCount = countCol ? (Number(liveRow[countCol - 1]) || 0) : 0;
 
     Object.keys(patchFields).forEach(h => {
@@ -634,8 +692,6 @@ function handlePatchBook_(body) {
       cell.setValue(sanitizeForSheet_(trimmed, patchFields[h]));
     });
 
-    // Server-side safe merge for Ferdiglest transition (preserves concurrent Sheets edits!)
-    const serverMerge = body.serverMerge || {};
     if (serverMerge.finishTransition) {
       const endDate = String(serverMerge.endDate || '').trim();
       const effectiveStart = liveStart || String(serverMerge.startDate || '').trim();
@@ -649,7 +705,7 @@ function handlePatchBook_(body) {
         const liveNote = liveRow[noteCol - 1];
         const merged = mergeLeseperiodeServer_(liveNote, effectiveStart, endDate);
         if (merged !== String(liveNote || '').trim()) {
-          sheet.getRange(sheetRow, noteCol).setValue(sanitizeForSheet_(HEADER_READING_NOTE, merged));
+          sheet.getRange(sheetRow, noteCol).setValue(sanitizeForSheet_(pHeaders.note, merged));
         }
       }
     }
@@ -663,9 +719,73 @@ function handlePatchBook_(body) {
       book: rowToObject_(headers, freshValues, sheetRow, tz),
       serverTime: new Date().toISOString(),
     };
+    if (reqId) scriptCache.put('patch_' + reqId, JSON.stringify(resp), 600);
+    return resp;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleDeleteBook_(body) {
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(15000);
+  } catch (err) {
+    return { ok: false, code: 'LOCK_TIMEOUT', error: 'Regnearket er opptatt – prøv igjen om et øyeblikk.' };
+  }
+
+  try {
+    const reqId = typeof body.clientRequestId === 'string' ? body.clientRequestId.trim() : '';
+    const scriptCache = CacheService.getScriptCache();
     if (reqId) {
-      scriptCache.put('patch_' + reqId, JSON.stringify(resp), 600);
+      const cached = scriptCache.get('del_' + reqId);
+      if (cached) return JSON.parse(cached);
     }
+
+    const sheet = getSheet_();
+    const tz = getSpreadsheetTimeZone_();
+    const { headers, map } = getHeaderMap_(sheet);
+    const nrCol = map[HEADER_NR];
+    const origCol = map[HEADER_ORIG_TITLE];
+    const edCol = map[HEADER_ED_TITLE];
+    if (!nrCol) throw new Error('Mangler kolonnen "' + HEADER_NR + '".');
+
+    const lastDataRow = findLastDataRow_(sheet, map, headers.length);
+    const expectedTitle = String(body.expectedTitle || '').trim();
+    const found = findTargetRow_(sheet, map, headers, lastDataRow, body.nr, expectedTitle);
+    if (!found.ok) return found;
+
+    const sheetRow = found.matchedRowIdx + 2;
+    const rowVals = sheet.getRange(sheetRow, 1, 1, headers.length).getValues()[0];
+
+    if (found.targetNr > 0 && expectedTitle) {
+      const t1 = origCol ? String(rowVals[origCol - 1] || '').trim().toLowerCase() : '';
+      const t2 = edCol ? String(rowVals[edCol - 1] || '').trim().toLowerCase() : '';
+      const expLow = expectedTitle.toLowerCase();
+      if ((t1 || t2) && t1 !== expLow && t2 !== expLow) {
+        return {
+          ok: false,
+          code: 'TITLE_MISMATCH',
+          error: 'Tittelen i Google Sheets stemte ikke med boken du prøvde å slette. Oppdater listen først.',
+        };
+      }
+    }
+
+    const deletedBook = rowToObject_(headers, rowVals, sheetRow, tz);
+    sheet.deleteRow(sheetRow);
+    if (sheet.getMaxRows() < 1000) {
+      sheet.insertRowsAfter(sheet.getMaxRows(), 1000 - sheet.getMaxRows());
+    }
+    ensureFullWidthFilter_(sheet);
+    SpreadsheetApp.flush();
+
+    const resp = {
+      ok: true,
+      deletedNr: found.targetNr,
+      deletedBook: deletedBook,
+      serverTime: new Date().toISOString(),
+    };
+    if (reqId) scriptCache.put('del_' + reqId, JSON.stringify(resp), 600);
     return resp;
   } finally {
     lock.releaseLock();
@@ -674,10 +794,9 @@ function handlePatchBook_(body) {
 
 /**
  * Convenience trigger for direct edits inside Google Sheets.
- * - Multi-row safe (iterates e.range.getValues()).
- * - Uses ScriptLock + local incrementing nextNr++ to avoid duplicate Nr.
- * - Auto-stamps Dato lest, Lesestatus="Lest", and Antall ganger lest=1 when checked true.
- * - Sets Lesestatus="Ulest" when unchecked (preserving Dato lest).
+ * - Multi-row safe.
+ * - Auto-syncs Lest checkbox -> Lesestatus, Dato lest, Antall ganger lest for BOTH Moumi and Boubi.
+ * - Auto-assigns Nr. when a title is entered on a blank-Nr row.
  */
 function onEdit(e) {
   if (!e || !e.range) return;
@@ -695,10 +814,6 @@ function onEdit(e) {
     ensureFullWidthFilter_(sheet);
     const { map } = getHeaderMap_(sheet);
     const nrCol = map[HEADER_NR];
-    const readCol = map[HEADER_READ_CHECK];
-    const statusCol = map[HEADER_READ_STATUS];
-    const dateCol = map[HEADER_DATE_READ];
-    const countCol = map[HEADER_READ_COUNT];
     const origCol = map[HEADER_ORIG_TITLE];
     const edCol = map[HEADER_ED_TITLE];
 
@@ -710,14 +825,23 @@ function onEdit(e) {
     const lastDataRow = findLastDataRow_(sheet, map);
     let nextNr = findMaxNr_(sheet, nrCol, Math.max(lastDataRow, startRow + numRows - 1)) + 1;
 
+    const profileConfigs = [PROFILE_HEADER_SETS.moumi, PROFILE_HEADER_SETS.boubi];
+
     for (let r = 0; r < numRows; r++) {
       const sheetRow = startRow + r;
       if (sheetRow <= 1) continue;
 
-      // 1) Handle Lest (avkryss) checkbox edits
-      if (readCol && readCol >= startCol && readCol <= endCol) {
+      for (let p = 0; p < profileConfigs.length; p++) {
+        const cfg = profileConfigs[p];
+        const readCol = map[cfg.check];
+        if (!readCol || readCol < startCol || readCol > endCol) continue;
+
+        const statusCol = map[cfg.status];
+        const dateCol = map[cfg.dateRead];
+        const countCol = map[cfg.count];
         const val = values[r][readCol - startCol];
         const checked = val === true || String(val).trim().toLowerCase() === 'true';
+
         if (checked) {
           if (statusCol) {
             const sc = sheet.getRange(sheetRow, statusCol);
@@ -726,8 +850,8 @@ function onEdit(e) {
           if (dateCol) {
             const dc = sheet.getRange(sheetRow, dateCol);
             if (!String(dc.getValue() || '').trim()) {
-              const p = today.split('-').map(Number);
-              dc.setValue(new Date(p[0], p[1] - 1, p[2], 12, 0, 0));
+              const dtParts = today.split('-').map(Number);
+              dc.setValue(new Date(dtParts[0], dtParts[1] - 1, dtParts[2], 12, 0, 0));
             }
           }
           if (countCol) {
@@ -744,7 +868,6 @@ function onEdit(e) {
         }
       }
 
-      // 2) Auto-assign Nr. if title entered on a row with blank Nr.
       const editedTitle =
         (origCol && origCol >= startCol && origCol <= endCol && String(values[r][origCol - startCol] || '').trim() !== '') ||
         (edCol && edCol >= startCol && edCol <= endCol && String(values[r][edCol - startCol] || '').trim() !== '');
@@ -754,6 +877,7 @@ function onEdit(e) {
           nrCell.setValue(nextNr++);
         }
         copyInfoFormulaIfNeeded_(sheet, map, sheetRow);
+        copyCheckboxValidationIfNeeded_(sheet, map, sheetRow);
       }
     }
   } finally {

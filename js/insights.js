@@ -4,7 +4,7 @@
  * calendar-year boundary predicates for Hylle-bingo squares 1, 4, and 9.
  */
 
-import { getTodayOsloISO, findDuplicateNumbers, isValidOwnerStatus } from './normalize.js';
+import { getTodayOsloISO, findDuplicateNumbers, isValidOwnerStatus, PROFILES } from './normalize.js';
 
 export function filterByScope(books, scope = 'owned_physical') {
   return books.filter((b) => {
@@ -12,6 +12,9 @@ export function filterByScope(books, scope = 'owned_physical') {
     if (lowOwner === 'ønskeliste' || lowOwner === 'returnert / fjernet') return false;
     if (scope === 'owned_physical') {
       return (lowOwner === 'egen' || lowOwner === 'utlånt') && b.isPhysicalFormat;
+    }
+    if (lowOwner === 'gitt bort') {
+      return b.isRead || Boolean((b.readStatus || '').trim());
     }
     return true;
   });
@@ -21,7 +24,8 @@ function isSuggestionEligible(b) {
   if (b.isRead) return false;
   const rs = (b.readStatus || '').toLowerCase();
   if (rs === 'ikke lest ferdig (dnf)' || rs === 'leser nå' || rs === 'på pause') return false;
-  return (b.ownerStatus || '').toLowerCase() !== 'utlånt';
+  const lowOwner = (b.ownerStatus || '').toLowerCase();
+  return lowOwner !== 'utlånt' && lowOwner !== 'gitt bort' && lowOwner !== 'ønskeliste' && lowOwner !== 'returnert / fjernet';
 }
 
 function hashSeed(str) {
@@ -400,7 +404,72 @@ export function computeInsights(allBooks, scope = 'owned_physical', todayISO = g
     });
   }
 
+  // 10. Partner favorites ("Anbefalt hjemmefra")
+  const partnerReadUnread = ownedUnread.filter((b) => b.partner && b.partner.isRead);
+  if (partnerReadUnread.length >= 3) {
+    const partnerKey = partnerReadUnread[0].partnerProfile;
+    const partnerName = PROFILES[partnerKey]?.shortName || 'Samboeren';
+    const highRated = partnerReadUnread.filter((b) => b.partner.rating !== null && b.partner.rating >= 4);
+    const pool = highRated.length >= 3 ? highRated : partnerReadUnread;
+    const sorted = [...pool].sort((a, b) => (b.partner.rating || 0) - (a.partner.rating || 0));
+    const recs = pickDiverseBooks(sorted, usedNrs, 4, `${weekSeed}-partner-${partnerKey}`);
+    if (recs.length) {
+      cards.push({
+        id: 'partner-favorites',
+        badge: 'Anbefalt hjemmefra',
+        title: `${partnerName} har allerede lest ${partnerReadUnread.length} bøker i hylla som venter på deg`,
+        body: highRated.length >= 3
+          ? `${highRated.length} av dem fikk 4–5 ★ fra ${partnerName}. Kanskje en av disse bør være neste bok dere kan snakke om?`
+          : `Her er noen av bøkene ${partnerName} allerede har lest fra hyllene deres.`,
+        metric: `${highRated.length || partnerReadUnread.length}`,
+        metricLabel: highRated.length ? `${partnerName} 4–5★` : `${partnerName} lest`,
+        recommendations: recs,
+      });
+    }
+  }
+
   return cards;
+}
+
+export function computeHouseholdComparison(books) {
+  const owned = filterByScope(books, 'owned_physical');
+  const allWithHistory = filterByScope(books, 'all');
+  let moumiReadOwned = 0;
+  let boubiReadOwned = 0;
+  let eitherReadOwned = 0;
+  let bothReadOwned = 0;
+
+  for (const b of owned) {
+    const m = Boolean(b.readers?.moumi?.isRead);
+    const bb = Boolean(b.readers?.boubi?.isRead);
+    if (m) moumiReadOwned++;
+    if (bb) boubiReadOwned++;
+    if (m || bb) eitherReadOwned++;
+    if (m && bb) bothReadOwned++;
+  }
+
+  const sharedReads = [];
+  for (const b of allWithHistory) {
+    const m = b.readers?.moumi;
+    const bb = b.readers?.boubi;
+    if (m?.isRead && bb?.isRead) {
+      const mRat = m.rating;
+      const bRat = bb.rating;
+      const diff = mRat !== null && bRat !== null ? Math.abs(mRat - bRat) : null;
+      const avgRating = mRat !== null && bRat !== null ? (mRat + bRat) / 2 : (mRat ?? bRat ?? null);
+      sharedReads.push({ book: b, moumiRating: mRat, boubiRating: bRat, diff, avgRating });
+    }
+  }
+
+  return {
+    ownedTotal: owned.length,
+    moumiReadOwned,
+    boubiReadOwned,
+    eitherReadOwned,
+    bothReadOwned,
+    untouchedByBothOwned: owned.length - eitherReadOwned,
+    sharedReads,
+  };
 }
 
 /**
@@ -577,6 +646,9 @@ export function pickTonightBooks(books, filters = {}, count = 3) {
   if (filters.mood) pool = pool.filter((b) => b.moods.includes(filters.mood.toLowerCase()));
   if (filters.tempo) pool = pool.filter((b) => b.tempo === filters.tempo.toLowerCase());
   if (filters.genre) pool = pool.filter((b) => b.genre.toLowerCase() === filters.genre.toLowerCase());
+  if (filters.partnerFavOnly) {
+    pool = pool.filter((b) => b.partner?.isRead && (b.partner.rating === null || b.partner.rating >= 4));
+  }
   if (filters.excludeNrs instanceof Set) pool = pool.filter((b) => !filters.excludeNrs.has(b.nr));
 
   const copy = [...pool];
@@ -619,7 +691,7 @@ export function getCleanupItems(books) {
   const items = [];
   for (const b of books) {
     const lowOwner = (b.ownerStatus || '').toLowerCase();
-    if (lowOwner === 'returnert / fjernet') continue;
+    if (lowOwner === 'returnert / fjernet' || lowOwner === 'gitt bort') continue;
     const lowTitle = (b.originalTitle || '').toLowerCase();
     const lowAuthor = (b.author || '').toLowerCase();
     const reasons = [];

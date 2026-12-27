@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/styles.css?v=5" />
+  <link rel="stylesheet" href="./css/styles.css?v=6" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" integrity="sha384-vsrfeLOOY6KuIYKDlmVH5UiBmgIdB1oEf7p01YgWHuqmOHfZr374+odEv96n9tNC" crossorigin="anonymous" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" integrity="sha384-lQXOAyZwHXE55JFyrOMB7nY2Wv+m5ZWNtJcHrd1rceRQXAYNLak8ukN5TjBTcIwz" crossorigin="anonymous" defer></script>
 </head>
@@ -26,6 +26,11 @@
           <h1 class="brand__title">Bokilla</h1>
           <p class="brand__sub">Boksalong &amp; Kompass</p>
         </div>
+      </div>
+
+      <div class="profile-switcher" id="profile-switcher-desktop" role="group" aria-label="Aktiv leserprofil">
+        <button class="profile-pill is-active" data-profile="moumi" type="button" title="Moumi – Thomas">Moumi</button>
+        <button class="profile-pill" data-profile="boubi" type="button" title="Boubi – Emanuele">Boubi</button>
       </div>
 
       <nav class="nav-list">
@@ -76,6 +81,10 @@
         </div>
 
         <div class="topbar__controls">
+          <div class="profile-switcher profile-switcher--compact topbar__mobile-only" id="profile-switcher-mobile" role="group" aria-label="Aktiv leserprofil">
+            <button class="profile-pill is-active" data-profile="moumi" type="button" title="Moumi – Thomas">Moumi</button>
+            <button class="profile-pill" data-profile="boubi" type="button" title="Boubi – Emanuele">Boubi</button>
+          </div>
           <button id="btn-sync-mobile" class="icon-btn topbar__mobile-only" type="button" title="Synk nå" aria-label="Synk nå">↻</button>
           <button id="btn-theme-mobile" class="icon-btn topbar__mobile-only" type="button" title="Lys / mørk" aria-label="Bytt lys eller mørk leselampe">☾</button>
           <button id="btn-settings-mobile" class="icon-btn topbar__mobile-only" type="button" title="Innstillinger" aria-label="Innstillinger">⚙</button>
@@ -107,7 +116,7 @@
       <main id="view-salon" class="view is-active">
         <section class="hero-strip">
           <div>
-            <p class="eyebrow">Ditt personlige bibliotek</p>
+            <p class="eyebrow" id="salon-eyebrow">Moumi – Thomas · Felles boksalong</p>
             <h2 class="page-heading">Velkommen inn i salongen</h2>
             <p class="muted" id="salon-summary">Laster oversikt over hyllene dine…</p>
           </div>
@@ -130,6 +139,17 @@
             <span class="section-meta">Dine neste bøker som ligger klare</span>
           </div>
           <div id="reading-table-list" class="shelf-scroller"></div>
+        </section>
+
+        <!-- Ute på lån (vises når minst 1 bok er utlånt) -->
+        <section class="section-block" id="active-loans-section" hidden>
+          <div class="section-head">
+            <div>
+              <h3>Ute på lån</h3>
+              <span class="section-meta" id="active-loans-meta"></span>
+            </div>
+          </div>
+          <div id="active-loans-list" class="active-loans-grid"></div>
         </section>
 
         <!-- Oppdagelser (Insight -> Concrete Shelf Picks) -->
@@ -157,6 +177,7 @@
             <button class="chip" data-tfilter="untouched" type="button">Fra urørt hylle</button>
             <button class="chip" data-tfilter="dark" type="button">Mørk stemning</button>
             <button class="chip" data-tfilter="slow" type="button">Rolig tempo</button>
+            <button class="chip" data-tfilter="partner" id="chip-tonight-partner" type="button">Boubi sine favoritter ★</button>
           </div>
           <p class="tonight-count muted" id="tonight-count"></p>
           <div id="tonight-picks" class="card-grid card-grid--picks"></div>
@@ -217,6 +238,7 @@
                 <option value="all">Alle uleste fysiske</option>
                 <option value="table">Kun fra Lesebordet</option>
                 <option value="short">Kort / lettlest (&le; 250 s.)</option>
+                <option value="partner" id="wheel-opt-partner">Anbefalt av samboer (4–5 ★)</option>
                 <option value="vibe">Fra valgt årstid / humør / tempo</option>
               </select>
               <button id="btn-wheel-redraw" class="btn btn--ghost btn--sm" type="button">Trekk nye</button>
@@ -240,14 +262,32 @@
             <p class="eyebrow">Analyse &amp; Motivasjon</p>
             <h2 class="page-heading">Innsikt &amp; Ekspedisjoner</h2>
           </div>
-          <div class="segmented" role="group" aria-label="Utvalg">
-            <button class="segmented__btn is-active" data-scope="owned_physical" type="button">Egne fysiske hyller</button>
-            <button class="segmented__btn" data-scope="all" type="button">Hele katalogen</button>
+          <div class="insights-controls">
+            <div class="segmented" id="insights-lens-group" role="group" aria-label="Leserprofil for innsikt">
+              <button class="segmented__btn is-active" data-lens="moumi" type="button">Moumi</button>
+              <button class="segmented__btn" data-lens="boubi" type="button">Boubi</button>
+              <button class="segmented__btn" data-lens="household" type="button">Samlet</button>
+            </div>
+            <div class="segmented" role="group" aria-label="Utvalg">
+              <button class="segmented__btn is-active" data-scope="owned_physical" type="button">Egne fysiske hyller</button>
+              <button class="segmented__btn" data-scope="all" type="button">Hele katalogen</button>
+            </div>
           </div>
         </section>
 
         <!-- Annual Goal & Own-Shelf Meter -->
         <section class="goal-banner" id="goal-banner"></section>
+
+        <!-- Household Comparison (only visible when lens === 'household') -->
+        <section class="section-block panel-card household-panel" id="household-comparison-section" hidden>
+          <div class="section-head">
+            <div>
+              <h3>Husstanden samlet — Moumi &amp; Boubi</h3>
+              <p class="muted">Hvor mye dere har utforsket av de felles hyllene til sammen, og bøkene begge har lest.</p>
+            </div>
+          </div>
+          <div id="household-comparison-panel"></div>
+        </section>
 
         <!-- 3×3 Hylle-bingo -->
         <section class="section-block">
@@ -415,6 +455,7 @@
           <button class="subtab" data-tab="unread" type="button">Uleste</button>
           <button class="subtab" data-tab="read" type="button">Leste</button>
           <button class="subtab" data-tab="loaned" type="button">Utlånt</button>
+          <button class="subtab" data-tab="given_away" type="button">Gitt bort</button>
           <button class="subtab" data-tab="borrowed" type="button">Lånt / Digitalt</button>
           <button class="subtab" data-tab="wishlist" type="button">Ønskeliste</button>
         </div>
@@ -568,10 +609,11 @@
   <datalist id="genre-datalist"></datalist>
   <datalist id="lang-datalist"></datalist>
   <datalist id="country-datalist"></datalist>
+  <datalist id="borrower-datalist"></datalist>
 
   <!-- Toast Stack -->
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
-  <script type="module" src="./js/app.js?v=5"></script>
+  <script type="module" src="./js/app.js?v=6"></script>
 </body>
 </html>
