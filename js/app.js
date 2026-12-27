@@ -119,6 +119,59 @@ function formatStars(rating) {
   return `${Number(rating).toFixed(rating % 1 === 0 ? 0 : rating * 2 % 1 === 0 ? 1 : 2)} ★`;
 }
 
+let deferredInstallPrompt = null;
+function isStandalonePwa() {
+  return Boolean(
+    window.matchMedia?.('(display-mode: standalone)')?.matches ||
+    window.navigator.standalone === true
+  );
+}
+function updateInstallButtonUI() {
+  const btn = document.getElementById('btn-install-pwa');
+  if (btn) btn.hidden = !deferredInstallPrompt || isStandalonePwa();
+}
+async function triggerInstallPwa() {
+  if (!deferredInstallPrompt) return false;
+  deferredInstallPrompt.prompt();
+  try {
+    const choice = await deferredInstallPrompt.userChoice;
+    deferredInstallPrompt = null;
+    updateInstallButtonUI();
+    if (choice?.outcome === 'accepted') {
+      showToast('Installerer Bokilla på enheten din!', 'success');
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+async function clearAppCacheAndReload() {
+  try {
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter((k) => k.startsWith('bokilla-')).map((k) => caches.delete(k)));
+    }
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.update().catch(() => {})));
+    }
+  } catch {
+    // ignore
+  }
+  window.location.reload();
+}
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  updateInstallButtonUI();
+});
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  updateInstallButtonUI();
+  showToast('Bokilla er installert som app!', 'success');
+});
+
 function showToast(message, type = 'info', action = null) {
   const stack = document.getElementById('toast-stack');
   if (!stack || !message) return;
@@ -140,11 +193,12 @@ function showToast(message, type = 'info', action = null) {
     el.appendChild(btn);
   }
   stack.appendChild(el);
+  const timeout = action?.durationMs || (action ? 6500 : (type === 'error' ? 5200 : 3400));
   setTimeout(() => {
     el.style.opacity = '0';
     el.style.transition = 'opacity 0.25s';
     setTimeout(() => el.remove(), 260);
-  }, action ? 6500 : (type === 'error' ? 5200 : 3400));
+  }, timeout);
 }
 
 function applyTheme(theme) {
@@ -183,6 +237,7 @@ function switchView(view) {
 
 function updateSyncUI() {
   const dot = document.getElementById('sync-dot');
+  const dotMobile = document.getElementById('sync-dot-mobile');
   const lbl = document.getElementById('sync-label');
   const pill = document.getElementById('sync-pill');
   const onboarding = document.getElementById('onboarding-card');
@@ -190,7 +245,9 @@ function updateSyncUI() {
   const offlineBanner = document.getElementById('offline-banner');
 
   const status = store.syncStatus;
+  const pending = store.getPendingOutboxCount ? store.getPendingOutboxCount() : 0;
   if (dot) dot.className = `sync-dot is-${status}`;
+  if (dotMobile) dotMobile.className = `sync-dot sync-dot--mobile is-${status}`;
   let timeStr = 'nå';
   if (store.lastSyncAt) {
     try {
@@ -204,10 +261,11 @@ function updateSyncUI() {
     syncing: 'Synkroniserer…',
     preview: 'Forhåndsvisning (lokal)',
     unconfigured: 'Ikke tilkoblet',
-    offline: 'Offline (kun lesing)',
+    offline: 'Offline (endringer i kø)',
     error: 'Synk-feil (klikk for detaljer)',
   };
-  if (lbl) lbl.textContent = labels[status] || status;
+  const pendingSuffix = pending > 0 ? ` · ${pending} i kø` : '';
+  if (lbl) lbl.textContent = (labels[status] || status) + pendingSuffix;
   if (pill) pill.title = store.lastError || 'Synkroniseringsstatus';
   if (onboarding) onboarding.hidden = status !== 'unconfigured';
   if (previewBanner) previewBanner.hidden = status !== 'preview';
@@ -280,7 +338,7 @@ function renderAll(reason = 'update', meta = {}) {
 
   if (!warnedMisalignment && detectColumnMisalignment(store.books)) {
     warnedMisalignment = true;
-    showToast('Advarsel: Kolonnene W:AD i Google Sheets ser ut til å være forskjøvet etter en delvis sortering. Bruk filteret over hele A:AD!', 'error');
+    showToast('Advarsel: Kolonnene W:AM i Google Sheets ser ut til å være forskjøvet etter en delvis sortering. Bruk filteret over hele A:AM!', 'error');
   }
 
   if (meta && meta.oldNr !== undefined && state.activeBookNr === meta.oldNr && meta.newNr !== undefined) {
@@ -697,12 +755,25 @@ function renderInsightsView() {
     }
   }
 
+  const noticeEl = document.getElementById('insights-lens-notice');
+  if (noticeEl) {
+    const active = store.getActiveProfile();
+    if (lens !== active) {
+      const lensLabel = lens === 'household' ? 'Samlet (begge)' : (PROFILES[lens]?.fullName || lens);
+      noticeEl.textContent = `Viser statistikk for ${lensLabel} — endringer du lagrer gjelder fortsatt din aktive profil (${PROFILES[active].shortName}).`;
+      noticeEl.hidden = false;
+    } else {
+      noticeEl.hidden = true;
+    }
+  }
+
   const banner = document.getElementById('goal-banner');
   if (banner) {
+    const goalLbl = lens === 'household' ? `Lesinger i ${exp.currentYear} (${goalPct}%)` : `Årsmål ${exp.currentYear} (${goalPct}%)`;
     banner.innerHTML = `
       <div>
         <div class="goal-stat__val">${exp.readThisYearCount} / ${exp.annualGoal}</div>
-        <div class="goal-stat__lbl">Årsmål ${exp.currentYear} (${goalPct}%)</div>
+        <div class="goal-stat__lbl">${goalLbl}</div>
         <div class="goal-bar"><span style="width:${goalPct}%"></span></div>
       </div>
       <div>
@@ -1108,12 +1179,22 @@ function renderCleanupQueue() {
 async function startReading(book) {
   const patch = { readStatus: 'Leser nå' };
   if (!book.dateStarted) patch.dateStarted = getTodayOsloISO();
-  if (book.onReadingTable) patch.onReadingTable = false;
+  if (book.onReadingTable) {
+    patch.onReadingTable = false;
+    if (store.getActiveProfile() === 'moumi' && /^lesebord\b/i.test(book.rawLoanOrTable || '')) {
+      patch.rawLoanOrTable = '';
+    }
+  }
   return store.patchBook(book.nr, patch, book.originalTitle || book.editionTitle, null, { queueOffline: true });
 }
 
 async function toggleReadingTable(book) {
-  return store.patchBook(book.nr, { onReadingTable: !book.onReadingTable }, book.originalTitle || book.editionTitle, null, { queueOffline: true });
+  const nextVal = !book.onReadingTable;
+  const patch = { onReadingTable: nextVal };
+  if (!nextVal && store.getActiveProfile() === 'moumi' && /^lesebord\b/i.test(book.rawLoanOrTable || '')) {
+    patch.rawLoanOrTable = '';
+  }
+  return store.patchBook(book.nr, patch, book.originalTitle || book.editionTitle, null, { queueOffline: true });
 }
 
 function updateBodyModalLock() {
@@ -1405,6 +1486,7 @@ function openFinishModal(book) {
         readCount: book.readCount ?? '',
         tagsRaw: book.tagsRaw || '',
         readingNote: book.readingNote || '',
+        onReadingTable: Boolean(book.onReadingTable),
       };
 
       const dirty = {
@@ -1413,16 +1495,26 @@ function openFinishModal(book) {
         dateRead: chosenDate,
         dateStarted: '',
       };
-      if (book.onReadingTable) dirty.onReadingTable = false;
+      const expectedValues = {};
+      if (book.onReadingTable) {
+        dirty.onReadingTable = false;
+        if (store.getActiveProfile() === 'moumi' && /^lesebord\b/i.test(book.rawLoanOrTable || '')) {
+          dirty.rawLoanOrTable = '';
+        }
+      }
       if (newRating !== (book.rating || 0)) dirty.rating = newRating === 0 ? '' : newRating;
-      if (nextTags !== book.tagsRaw) dirty.tagsRaw = nextTags;
+      if (nextTags !== book.tagsRaw) {
+        dirty.tagsRaw = nextTags;
+        expectedValues.tagsRaw = book.tagsRaw || '';
+      }
       if (newNote !== (book.readingNote || '').trim()) dirty.readingNote = newNote;
 
       const res = await store.patchBook(
         book.nr,
         dirty,
         book.originalTitle || book.editionTitle,
-        { finishTransition: true, startDate: book.dateStarted || '', endDate: chosenDate }
+        { finishTransition: true, startDate: book.dateStarted || '', endDate: chosenDate },
+        Object.keys(expectedValues).length ? { expectedValues } : {}
       );
       if (res && res.ok) {
         closeModal();
@@ -1443,7 +1535,13 @@ async function markLoanReturned(book) {
   const prevLegacy = /^utlånt\s*:/i.test(book.rawLoanOrTable || '') ? book.rawLoanOrTable : null;
   const patch = { ownerStatus: 'Egen', loanRaw: '' };
   if (prevLegacy !== null) patch.rawLoanOrTable = '';
-  const res = await store.patchBook(book.nr, patch, book.originalTitle || book.editionTitle);
+  const res = await store.patchBook(
+    book.nr,
+    patch,
+    book.originalTitle || book.editionTitle,
+    null,
+    { expectedValues: { ownerStatus: book.ownerStatus || '', loanRaw: prevLoan } }
+  );
   if (res && res.ok) {
     showToast(`«${getDisplayTitle(book)}» er markert levert tilbake.`, 'success', {
       label: 'Angre',
@@ -1485,7 +1583,9 @@ function openLoanModal(book, editExisting = false) {
       const res = await store.patchBook(
         book.nr,
         { ownerStatus: 'Utlånt', loanRaw: formatLoanString(name, d, note) },
-        book.originalTitle || book.editionTitle
+        book.originalTitle || book.editionTitle,
+        null,
+        { expectedValues: { ownerStatus: book.ownerStatus || '', loanRaw: book.loanRaw || '' } }
       );
       if (res && res.ok) closeModal();
       else {
@@ -1545,11 +1645,18 @@ function openRemoveBookModal(book) {
         const entry = /^gitt bort/i.test(noteText) ? noteText : `Gitt bort: ${noteText}`;
         patch.notes = prevNotes ? `${prevNotes}\n${entry}` : entry;
       }
-      const res = await store.patchBook(book.nr, patch, expTitle);
+      const res = await store.patchBook(
+        book.nr,
+        patch,
+        expTitle,
+        null,
+        { expectedValues: { ownerStatus: prevOwner || '', loanRaw: prevLoan } }
+      );
       if (res && res.ok) {
         closeModal();
         showToast(`«${getDisplayTitle(book)}» er merket som gitt bort (historikk bevart).`, 'success', {
           label: 'Angre',
+          durationMs: 9000,
           onClick: () => store.patchBook(book.nr, { ownerStatus: prevOwner, loanRaw: prevLoan, notes: prevNotes }, expTitle),
         });
       } else {
@@ -1574,6 +1681,7 @@ function openRemoveBookModal(book) {
         closeDrawer();
         showToast(`Slettet «${getDisplayTitle(book)}» fra katalogen.`, 'info', res.deletedRaw ? {
           label: 'Angre',
+          durationMs: 11000,
           onClick: () => store.restoreDeletedBook(res.deletedRaw),
         } : null);
       } else {
@@ -1585,23 +1693,28 @@ function openRemoveBookModal(book) {
 }
 
 function openEditModal(book) {
+  const activeProfile = store.getActiveProfile();
   const OWNER_OPTS = ['Egen', 'Utlånt', 'Gitt bort', 'Ønskeliste', 'Lånt / Digitalt', 'Bibliotekeksemplar (sjekk)', 'Returnert / Fjernet'];
   const GENDER_OPTS = ['Ukjent', 'Kvinne', 'Mann', 'Ikke-binær', 'Flere / Antologi'];
   const FORMAT_OPTS = ['Paperback', 'Hardcover', 'Digital', 'Lydbok'];
   const STATUS_OPTS = ['', 'Ulest', 'Leser nå', 'På pause', 'Lest', 'Ikke lest ferdig (DNF)'];
 
-  const editable = [
+  const personalFields = [
+    ['readStatus', 'Lesestatus', 'select', STATUS_OPTS],
+    ['dateStarted', 'Dato startet', 'date'],
+    ['dateRead', 'Dato lest', 'date'],
+    ['rating', 'Vurdering (0–5)', 'number', { min: 0, max: 5, step: 0.25 }],
+    ['readCount', 'Antall ganger lest', 'number', { min: 0, max: 99, step: 1 }],
+    ['readingNote', 'Lese-notat', 'textarea'],
+  ];
+
+  const sharedFields = [
     ['editionTitle', 'Utgavetittel', 'text'],
     ['originalTitle', 'Originaltittel', 'text'],
     ['author', 'Forfatter / Redaktør', 'text'],
     ['authorSorted', 'Forfatter (Etternavn, Fornavn)', 'text'],
     ['shelf', 'Hylle / Plassering', 'text', 'shelf-datalist'],
     ['ownerStatus', 'Eierstatus', 'select', OWNER_OPTS],
-    ['readStatus', 'Lesestatus', 'select', STATUS_OPTS],
-    ['dateStarted', 'Dato startet', 'date'],
-    ['dateRead', 'Dato lest', 'date'],
-    ['rating', 'Vurdering (0–5)', 'number', { min: 0, max: 5, step: 0.25 }],
-    ['readCount', 'Antall ganger lest', 'number', { min: 0, max: 99, step: 1 }],
     ['genre', 'Hovedsjanger', 'text', 'genre-datalist'],
     ['subtheme', 'Undertema / Stikkord', 'text'],
     ['editionLanguage', 'Språk (utgave)', 'text', 'lang-datalist'],
@@ -1614,33 +1727,38 @@ function openEditModal(book) {
     ['format', 'Format', 'select', FORMAT_OPTS],
     ['isbn', 'ISBN', 'text'],
     ['coverUrl', 'Omslag-URL (https://)', 'url'],
-    ['tagsRaw', 'Tags / Stemning', 'text'],
-    ['notes', 'Notater / Beskrivelse', 'textarea'],
-    ['readingNote', 'Lese-notat', 'textarea'],
+    ['tagsRaw', 'Tags / Stemning (felles)', 'text'],
+    ['notes', 'Notater / Beskrivelse (felles)', 'textarea'],
   ];
+
+  const editable = [...personalFields, ...sharedFields];
+  const renderField = ([k, lbl, type, extra]) => {
+    const val = book[k] ?? '';
+    if (type === 'textarea') {
+      return `<label class="span-2">${lbl}<textarea name="${k}" rows="2">${esc(val)}</textarea></label>`;
+    }
+    if (type === 'select') {
+      const opts = [...extra];
+      const cur = String(val);
+      if (cur && !opts.includes(cur)) opts.push(cur);
+      return `<label>${lbl}<select name="${k}">${opts.map((o) => `<option value="${esc(o)}" ${o === cur ? 'selected' : ''}>${esc(o || '(blank)')}</option>`).join('')}</select></label>`;
+    }
+    if (type === 'number' && extra) {
+      return `<label>${lbl}<input name="${k}" type="number" min="${extra.min}" max="${extra.max}" step="${extra.step}" value="${esc(val)}" /></label>`;
+    }
+    const listAttr = typeof extra === 'string' ? ` list="${extra}"` : '';
+    return `<label>${lbl}<input name="${k}" type="${type}"${listAttr} value="${esc(val)}" /></label>`;
+  };
 
   openModal(`Rediger: ${getDisplayTitle(book)}`, (body) => {
     const form = document.createElement('form');
     form.className = 'form-grid';
-    form.innerHTML = editable
-      .map(([k, lbl, type, extra]) => {
-        const val = book[k] ?? '';
-        if (type === 'textarea') {
-          return `<label class="span-2">${lbl}<textarea name="${k}" rows="2">${esc(val)}</textarea></label>`;
-        }
-        if (type === 'select') {
-          const opts = [...extra];
-          const cur = String(val);
-          if (cur && !opts.includes(cur)) opts.push(cur);
-          return `<label>${lbl}<select name="${k}">${opts.map((o) => `<option value="${esc(o)}" ${o === cur ? 'selected' : ''}>${esc(o || '(blank)')}</option>`).join('')}</select></label>`;
-        }
-        if (type === 'number' && extra) {
-          return `<label>${lbl}<input name="${k}" type="number" min="${extra.min}" max="${extra.max}" step="${extra.step}" value="${esc(val)}" /></label>`;
-        }
-        const listAttr = typeof extra === 'string' ? ` list="${extra}"` : '';
-        return `<label>${lbl}<input name="${k}" type="${type}"${listAttr} value="${esc(val)}" /></label>`;
-      })
-      .join('') + `<div class="span-2 form-actions"><button type="button" class="btn btn--ghost" id="btn-cancel-edit">Avbryt</button><button type="submit" class="btn btn--primary" id="btn-submit-edit">Lagre endringer</button></div>`;
+    form.innerHTML =
+      `<h4 class="form-section-title span-2">Personlig lesing (${esc(PROFILES[activeProfile].fullName)})</h4>` +
+      personalFields.map(renderField).join('') +
+      `<h4 class="form-section-title span-2">Felles bokinformasjon (deles av Moumi &amp; Boubi)</h4>` +
+      sharedFields.map(renderField).join('') +
+      `<div class="span-2 form-actions"><button type="button" class="btn btn--ghost" id="btn-cancel-edit">Avbryt</button><button type="submit" class="btn btn--primary" id="btn-submit-edit">Lagre endringer</button></div>`;
 
     form.querySelector('#btn-cancel-edit').addEventListener('click', () => closeModal());
     form.addEventListener('submit', async (e) => {
@@ -1660,8 +1778,9 @@ function openEditModal(book) {
         showToast('Ingen endringer å lagre.', 'info');
         return;
       }
-      if (dirty.readStatus === 'Lest') dirty.isRead = true;
-      else if (dirty.readStatus && dirty.readStatus !== 'Lest') dirty.isRead = false;
+      if (Object.prototype.hasOwnProperty.call(dirty, 'readStatus')) {
+        dirty.isRead = dirty.readStatus === 'Lest';
+      }
 
       const submitBtn = form.querySelector('#btn-submit-edit');
       submitBtn.disabled = true;
@@ -1754,7 +1873,24 @@ function openSettingsModal() {
         </div>
       </form>
       <div id="qr-section" style="border-top:1px solid var(--border);padding-top:14px"></div>
+      <div id="pwa-section" class="pwa-status-box" style="margin-top:14px"></div>
     `;
+
+    const pwaSec = body.querySelector('#pwa-section');
+    if (pwaSec) {
+      if (isStandalonePwa()) {
+        pwaSec.innerHTML = '<strong>✓ Mobil-app (PWA)</strong><span class="muted">Bokilla kjører allerede som installert app på denne enheten.</span><div class="pwa-status-box__actions"><button type="button" class="btn btn--ghost btn--sm" id="btn-reset-cache">Tøm app-cache &amp; oppdater</button></div>';
+      } else if (deferredInstallPrompt) {
+        pwaSec.innerHTML = '<strong>Mobil-app (PWA)</strong><span class="muted">Klar til å installeres som egen app uten nettleserfelt.</span><div class="pwa-status-box__actions"><button type="button" class="btn btn--primary btn--sm" id="btn-settings-install">📲 Installer Bokilla som app</button><button type="button" class="btn btn--ghost btn--sm" id="btn-reset-cache">Tøm app-cache &amp; oppdater</button></div>';
+        pwaSec.querySelector('#btn-settings-install')?.addEventListener('click', async () => {
+          await triggerInstallPwa();
+          closeModal();
+        });
+      } else {
+        pwaSec.innerHTML = '<strong>Mobil-app (PWA)</strong><span class="muted">Hvis Chrome viser «This app cannot be installed», pass på at du åpner siden i en <strong>vanlig Chrome-fane</strong> (ikke Inkognito og ikke inne i QR-skannerens forhåndsvisningsvindu). Trykk deretter <strong>⋮ → Legg til på startsiden / Installer app</strong>.</span><div class="pwa-status-box__actions"><button type="button" class="btn btn--ghost btn--sm" id="btn-reset-cache">Tøm app-cache &amp; oppdater</button></div>';
+      }
+      pwaSec.querySelector('#btn-reset-cache')?.addEventListener('click', () => clearAppCacheAndReload());
+    }
 
     const qrSec = body.querySelector('#qr-section');
     if (store.isConfigured()) {
@@ -1805,8 +1941,12 @@ function openSettingsModal() {
       const goalBoubi = Math.max(1, Number(body.querySelector('[name="goalBoubi"]').value) || 25);
       const theme = body.querySelector('[name="theme"]').value === 'dark' ? 'dark' : 'light';
 
+      if ((apiUrl && !token) || (!apiUrl && token)) {
+        showToast('Fyll ut både Nettapp-URL og Bokilla-nøkkel (eller tøm begge).', 'error');
+        return;
+      }
       if (apiUrl && !isValidAppsScriptUrl(apiUrl)) {
-        showToast('URL må starte med https://script.google.com/macros/s/', 'error');
+        showToast('URL må være en gyldig Google Apps Script /exec-lenke.', 'error');
         return;
       }
       if (token && token.length < 24) {
@@ -2003,7 +2143,6 @@ function bindLookupAndAddForm() {
         isbn: String(fd.get('isbn') || '').trim(),
         coverUrl: String(fd.get('coverUrl') || '').trim(),
         notes: String(fd.get('notes') || '').trim(),
-        rawLoanOrTable: fd.get('addToTable') ? 'Lesebord' : '',
         onReadingTable: Boolean(fd.get('addToTable')),
       };
       const res = await store.addBook(fields, ensureReqId());
@@ -2023,6 +2162,7 @@ function bindLookupAndAddForm() {
 }
 
 function wireEvents() {
+  document.getElementById('btn-install-pwa')?.addEventListener('click', () => triggerInstallPwa());
   document.querySelectorAll('.profile-pill[data-profile]').forEach((b) => {
     b.addEventListener('click', () => store.setActiveProfile(b.dataset.profile));
   });
@@ -2198,9 +2338,10 @@ async function boot() {
   store.subscribe((s, reason, meta) => renderAll(reason, meta));
 
   if ('serviceWorker' in navigator && /^https?:/.test(window.location.protocol)) {
+    const hadController = Boolean(navigator.serviceWorker.controller);
     let reloading = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (reloading) return;
+      if (!hadController || reloading) return;
       showToast('Ny versjon av Bokilla er klar!', 'info', {
         label: 'Last inn på nytt',
         onClick: () => { reloading = true; window.location.reload(); },
@@ -2208,6 +2349,8 @@ async function boot() {
     });
     navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
   }
+
+  updateInstallButtonUI();
 
   await store.init();
   renderAll();

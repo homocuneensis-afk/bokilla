@@ -128,9 +128,10 @@ function repairFilterWidth() {
 
 /**
  * Ensures the sheet's BasicFilter always spans ALL columns (A..lastCol) and all rows,
- * preventing partial-column sorts.
+ * preventing partial-column sorts. When preserveRowCriteria is true (e.g. onEdit),
+ * active user filters are kept intact as long as column coverage is already full-width.
  */
-function ensureFullWidthFilter_(sheet) {
+function ensureFullWidthFilter_(sheet, preserveRowCriteria) {
   try {
     if (!sheet) return;
     const lastCol = sheet.getLastColumn();
@@ -139,7 +140,8 @@ function ensureFullWidthFilter_(sheet) {
     const existing = sheet.getFilter();
     if (existing) {
       const r = existing.getRange();
-      if (r.getColumn() === 1 && r.getNumColumns() >= lastCol && r.getNumRows() >= sheet.getLastRow()) {
+      const coversAllCols = r.getRow() === 1 && r.getColumn() === 1 && r.getNumColumns() >= lastCol;
+      if (coversAllCols && (preserveRowCriteria || r.getNumRows() >= sheet.getLastRow())) {
         return;
       }
       existing.remove();
@@ -352,11 +354,20 @@ function findLastDataRow_(sheet, map, headerCount) {
 
 function copyInfoFormulaIfNeeded_(sheet, map, targetRow) {
   const infoCol = map[HEADER_INFO_STATUS];
-  if (!infoCol || targetRow <= 1000) return;
+  if (!infoCol || targetRow < 2) return;
   const cell = sheet.getRange(targetRow, infoCol);
   if (cell.getFormula()) return;
-  const src = sheet.getRange(2, infoCol);
-  if (src.getFormula()) {
+  const maxProbe = Math.min(10, Math.max(2, sheet.getLastRow()));
+  let src = null;
+  for (let r = 2; r <= maxProbe; r++) {
+    if (r === targetRow) continue;
+    const cand = sheet.getRange(r, infoCol);
+    if (cand.getFormula()) {
+      src = cand;
+      break;
+    }
+  }
+  if (src) {
     src.copyTo(cell);
   }
 }
@@ -490,7 +501,14 @@ function doPost(e) {
  */
 function handleList_() {
   const lock = LockService.getScriptLock();
-  const hasLock = lock.tryLock(3000);
+  const hasLock = lock.tryLock(10000);
+  if (!hasLock) {
+    return {
+      ok: false,
+      code: 'LOCK_TIMEOUT',
+      error: 'Regnearket oppdateres akkurat nå – prøv igjen om et øyeblikk.',
+    };
+  }
   try {
     const sheet = getSheet_();
     const tz = getSpreadsheetTimeZone_();
@@ -509,11 +527,12 @@ function handleList_() {
     }
     return {
       ok: true,
+      apiVersion: '3.0',
       books: books,
       serverTime: new Date().toISOString(),
     };
   } finally {
-    if (hasLock) lock.releaseLock();
+    lock.releaseLock();
   }
 }
 
@@ -596,6 +615,7 @@ function handleAddBook_(body) {
     const freshValues = sheet.getRange(targetRow, 1, 1, headers.length).getValues()[0];
     const resp = {
       ok: true,
+      apiVersion: '3.0',
       book: rowToObject_(headers, freshValues, targetRow, tz),
       serverTime: new Date().toISOString(),
     };
@@ -695,9 +715,9 @@ function handlePatchBook_(body) {
     if (serverMerge.finishTransition) {
       const endDate = String(serverMerge.endDate || '').trim();
       const effectiveStart = liveStart || String(serverMerge.startDate || '').trim();
-      const sameDateAlreadyRead = liveAlreadyRead && endDate && liveDateRead === endDate;
+      const skipIncrement = (liveAlreadyRead && !endDate) || (liveAlreadyRead && endDate && liveDateRead === endDate);
 
-      if (countCol && !sameDateAlreadyRead) {
+      if (countCol && !skipIncrement) {
         const baseCount = (liveAlreadyRead && liveCount === 0) ? 1 : liveCount;
         sheet.getRange(sheetRow, countCol).setValue(baseCount + 1);
       }
@@ -711,11 +731,13 @@ function handlePatchBook_(body) {
     }
 
     copyInfoFormulaIfNeeded_(sheet, map, sheetRow);
+    copyCheckboxValidationIfNeeded_(sheet, map, sheetRow);
     SpreadsheetApp.flush();
 
     const freshValues = sheet.getRange(sheetRow, 1, 1, headers.length).getValues()[0];
     const resp = {
       ok: true,
+      apiVersion: '3.0',
       book: rowToObject_(headers, freshValues, sheetRow, tz),
       serverTime: new Date().toISOString(),
     };
@@ -774,13 +796,19 @@ function handleDeleteBook_(body) {
     const deletedBook = rowToObject_(headers, rowVals, sheetRow, tz);
     sheet.deleteRow(sheetRow);
     if (sheet.getMaxRows() < 1000) {
-      sheet.insertRowsAfter(sheet.getMaxRows(), 1000 - sheet.getMaxRows());
+      const prevMax = sheet.getMaxRows();
+      const padCount = 1000 - prevMax;
+      sheet.insertRowsAfter(prevMax, padCount);
+      for (let pr = prevMax + 1; pr <= prevMax + padCount; pr++) {
+        copyInfoFormulaIfNeeded_(sheet, map, pr);
+      }
     }
-    ensureFullWidthFilter_(sheet);
+    ensureFullWidthFilter_(sheet, false);
     SpreadsheetApp.flush();
 
     const resp = {
       ok: true,
+      apiVersion: '3.0',
       deletedNr: found.targetNr,
       deletedBook: deletedBook,
       serverTime: new Date().toISOString(),
@@ -811,7 +839,7 @@ function onEdit(e) {
   if (!lock.tryLock(8000)) return;
 
   try {
-    ensureFullWidthFilter_(sheet);
+    ensureFullWidthFilter_(sheet, true);
     const { map } = getHeaderMap_(sheet);
     const nrCol = map[HEADER_NR];
     const origCol = map[HEADER_ORIG_TITLE];

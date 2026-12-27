@@ -1105,7 +1105,7 @@ def lookup_book_metadata(row: dict[str, Any], author_info: dict[str, str], cache
 def read_sheet_rows(xlsx_path: str) -> tuple[list[str], list[dict[str, Any]]]:
     wb = openpyxl.load_workbook(xlsx_path, data_only=True)
     ws = wb["Bokkatalog"]
-    headers = [str(ws.cell(1, c).value or "").strip() for c in range(1, 31)]
+    headers = [str(ws.cell(1, c).value or "").strip() for c in range(1, max(31, ws.max_column + 1))]
     rows: list[dict[str, Any]] = []
     for r in range(2, ws.max_row + 1):
         nr_val = ws.cell(r, 1).value

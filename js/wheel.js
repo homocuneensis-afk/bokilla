@@ -3,17 +3,10 @@
  * Supports candidate filtering, theme-aware colors, reduced motion, and spin callback.
  */
 
-import { getDisplayTitle } from './normalize.js';
+import { getDisplayTitle, isSuggestionEligible } from './normalize.js';
 
 export function buildWheelCandidates(books, { mode = 'all', vibeBooks = null, maxSlices = 10 } = {}) {
-  let pool = books.filter((b) => {
-    if (b.isRead) return false;
-    const rs = (b.readStatus || '').toLowerCase();
-    if (rs === 'ikke lest ferdig (dnf)' || rs === 'leser nå' || rs === 'på pause') return false;
-    const os = (b.ownerStatus || '').toLowerCase();
-    if (os === 'utlånt' || os === 'gitt bort' || os === 'returnert / fjernet' || os === 'ønskeliste') return false;
-    return b.isPhysicalFormat;
-  });
+  let pool = books.filter((b) => isSuggestionEligible(b));
 
   if (mode === 'table') {
     pool = pool.filter((b) => b.onReadingTable);

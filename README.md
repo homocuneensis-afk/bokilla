@@ -2,12 +2,14 @@
 
 En rask, installerbar web-app (PWA) for PC og mobil som er dynamisk koblet toveis til Google-regnearket **Bokkatalog**, uten at du mister muligheten til å redigere regnearket manuelt når som helst.
 
-## Funksjoner
-- **Salongen:** *Leser nå* (minimalistisk ett-klikks `Start lesing` → `Ferdiglest`), *Lesebordet*, **Oppdagelser** (innsiktskort koblet direkte til uleste bøker i hyllene dine), og interaktiv *«Hva frister i kveld?»*-trekker.
-- **Innsikt & Ekspedisjon:** Interaktive **Chart.js**-grafer (lesetakt per år/måned, forfatterkjønn eiet vs. lest og per årstid, utgivelsestiår, boklengde vs. lesetid), redaksjonelt landskart, **Oversettelsesbroen**, **Stemning × Tempo**-matrise, interaktivt **17-hyllers utforskningskart**, årsmål og **3×3 Hylle-bingo**.
-- **Biblioteket:** Omslagsgalleri (med skreddersydde typografiske stoffbind-omslag som fallback), hyllevisning og tabell. Øyeblikkelig søk i både **Utgavetittel** og **Originaltittel**, pluss egne faner for *Utlånt*, *Lånt / Digitalt* og *Ønskeliste*.
-- **Registrer & Oppryddingskø:** Mobil kamera-strekkodeskanner + parallelt oppslag i **Nasjonalbiblioteket (`api.nb.no`)**, **Open Library**, **Google Books** og **Wikidata**, duplikatvarsling, og oppryddingskø for bibliotekeksemplarer og manglende detaljer.
-- **Tåler manuell redigering i Google Sheets:** Alle oppdateringer sendes som feltnivå-delta (`patchBook`) oppslått via `Nr.` under `LockService`. Manuelle endringer, sortering, avkryssing og nye rader uten `Nr.` håndteres trygt uten at data overskrives.
+## Funksjoner (v3)
+- **To leserprofiler på felles bokhylle (`Moumi` & `Boubi`):** Bytt sømløst mellom **Moumi – Thomas** og **Boubi – Emanuele**. Bokfakta, hylle, `Tags / Stemning` og utlån deles på samme rad i `Bokkatalog` (`A:AM`), mens lesestatus, datoer, stjernevurdering, lesenotat, lesebord og årsmål er personlige.
+- **Salongen:** *Leser nå*, *Lesebordet*, **Ute på lån** (viser hvem som lånte boka og hvor lenge), **Oppdagelser** (inkl. *Anbefalt hjemmefra*), *«Hva frister i kveld?»*, *Leseliste etter årstid, humør & tempo*, og **Lykkehjul**.
+- **Innsikt & Ekspedisjon:** Interaktive **Chart.js**-grafer, redaksjonelt landskart, **Oversettelsesbroen**, **Stemning × Tempo**-matrise, hyllekart, årsmål, **3×3 Hylle-bingo**, og **Samlet**-visning for hele husstanden (også speilet i fanen `Oversikt` i Google Sheets).
+- **Biblioteket:** Omslagsgalleri, hyllevisning og tabell med søk i både **Utgavetittel** og **Originaltittel**, partner-badges og faner for *Utlånt*, *Gitt bort*, *Lånt / Digitalt* og *Ønskeliste*.
+- **Livssyklus (*Gitt bort* vs. *Slett*):** Skiller tydelig mellom **Gitt bort** (ute av bokhylla, men beholder all lesehistorikk i statistikken) og **Slett permanent** (med historikkvarsel og Angre-knapp).
+- **Registrer & Oppryddingskø:** Mobil kamera-strekkodeskanner + oppslag i **Nasjonalbiblioteket (`api.nb.no`)**, **Open Library**, **Google Books** og **Wikidata**, duplikatvarsling og oppryddingskø.
+- **Tåler manuell redigering i Google Sheets:** Feltnivå-delta (`patchBook`) oppslått via `Nr.` under `LockService`, med optimistisk offline-kø og versjonssjekk mot `Code.gs`.
 
 ## Kom i gang
 1. **Lokal forhåndsvisning på PC:**
@@ -16,9 +18,9 @@ En rask, installerbar web-app (PWA) for PC og mobil som er dynamisk koblet tovei
    ```
    Åpne `http://localhost:8765`.
 2. **Koble til Google Sheets (toveis synkronisering):**
-   Følg 2-minuttersguiden i [`google-apps-script/OPPSETT.md`](google-apps-script/OPPSETT.md).
-3. **Publiser gratis på mobil (GitHub Pages):**
-   Push mappen til et GitHub-repo og aktiver GitHub Pages (`main` branch). `data/local-preview.json` er beskyttet i `.gitignore`, så **ingen private bokdata eller nøkler legges i Git**. Skann QR-koden fra Innstillinger på PC for å koble opp mobilen.
+   Følg guiden i [`google-apps-script/OPPSETT.md`](google-apps-script/OPPSETT.md).
+3. **Installer som app på mobil (Android Chrome):**
+   Åpne `https://homocuneensis-afk.github.io/bokilla/` i en **vanlig Chrome-fane** (ikke Inkognito og ikke inne i QR-skannerens forhåndsvisningsvindu) og trykk **📲 Installer app** oppe i appen eller under **Innstillinger (⚙)**.
 
 ## Kjør automatiske tester
 ```powershell

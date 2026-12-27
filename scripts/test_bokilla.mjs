@@ -371,6 +371,87 @@ await test('Bokilla v3: Dual profiles (Moumi & Boubi), Gitt bort vs Delete/Undo,
   assert.equal(hh.bothReadOwned, 0);
 });
 
+await test('Bokilla v3.1: Offline FIFO outbox, optimistic UI, paused vibes, household 5★ & Workspace URL', async () => {
+  // Workspace Apps Script URL validation
+  assert.equal(isValidAppsScriptUrl('https://script.google.com/a/macros/example.com/s/AKfycbx123/exec'), true);
+  assert.equal(isValidAppsScriptUrl('https://script.google.com/macros/s/AKfycbx123/dev'), false);
+
+  // Centralized eligibility excludes På pause across vibes too
+  const pausedRow = { 'Nr.': 200, 'Eierstatus': 'Egen', 'Hovedsjanger': 'Roman', 'Lesestatus': 'På pause', 'Originaltittel': 'Pausebok' };
+  const pausedNorm = normalizeCatalog([pausedRow], 'moumi');
+  assert.equal(getVibeRecommendations(pausedNorm, { season: '', mood: '', tempo: '' }).length, 0);
+
+  // Household lens sums per-reader 2026 reads & keeps hasAnyFiveStar when ratings are 5 and 4 (avg 4.5)
+  const hhRows = normalizeCatalog([
+    {
+      'Nr.': 201,
+      'Eierstatus': 'Egen',
+      'Originaltittel': 'Felles 5/4',
+      'Forfatter (Etternavn, Fornavn)': 'Fosse, Jon',
+      'Lest (avkryss)': true,
+      'Lesestatus': 'Lest',
+      'Dato lest': '2026-03-01',
+      'Vurdering (★)': 5,
+      'Lest (Boubi)': true,
+      'Lesestatus (Boubi)': 'Lest',
+      'Dato lest (Boubi)': '2026-04-01',
+      'Vurdering (Boubi)': 4,
+    },
+    {
+      'Nr.': 202,
+      'Eierstatus': 'Egen',
+      'Originaltittel': 'Felles gjenbesøk',
+      'Forfatter (Etternavn, Fornavn)': 'Fosse, Jon',
+      'Lest (avkryss)': true,
+      'Lesestatus': 'Lest',
+      'Dato lest': '2026-05-01',
+    },
+  ], 'household');
+  assert.equal(hhRows[0].rating, 4.5);
+  assert.equal(hhRows[0].hasAnyFiveStar, true);
+  const hhExp = computeExpedition(hhRows, 60, '2026-08-01');
+  assert.equal(hhExp.readThisYearCount, 3, 'Household should count 2 reads of Nr. 201 + 1 read of Nr. 202');
+  assert.equal(hhExp.bingo.find((b) => b.id === 'five-star-return').done, true, 'Square 4 should match when either partner rated 5★');
+
+  // Optimistic offline queue + strict FIFO ordering + promoted Nr. + CONFLICT handling
+  let online = false;
+  const sentActions = [];
+  const notifications = [];
+  const fakeFetch = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    sentActions.push({ nr: body.nr, patchFields: body.patchFields });
+    if (body.nr === -570 && body.patchFields['Lesestatus'] === 'Leser nå') {
+      return { ok: true, text: async () => JSON.stringify({ ok: true, apiVersion: '3.0', book: { 'Nr.': 570, 'Originaltittel': 'Ny manuell', 'Lesestatus': 'Leser nå' } }) };
+    }
+    if (body.nr === 570 && body.patchFields['Lesebord (Moumi)'] === 'Lesebord') {
+      return { ok: true, text: async () => JSON.stringify({ ok: true, apiVersion: '3.0', book: { 'Nr.': 570, 'Originaltittel': 'Ny manuell', 'Lesestatus': 'Leser nå', 'Lesebord (Moumi)': 'Lesebord' } }) };
+    }
+    return { ok: true, text: async () => JSON.stringify({ ok: false, code: 'CONFLICT', error: 'Konflikt oppdaget', live: { 'Nr.': 570, 'Originaltittel': 'Ny manuell', 'Lesestatus': 'På pause' } }) };
+  };
+  const store = new Store({
+    storage: makeMemoryStorage(),
+    fetchImpl: fakeFetch,
+    onEvent: (ev) => notifications.push(ev),
+  });
+  store.isOnline = () => online;
+  store.saveConfig({ apiUrl: 'https://script.google.com/macros/s/abc/exec', token: 'q'.repeat(32) });
+  store.books = normalizeCatalog([{ 'Nr.': -570, 'Originaltittel': 'Ny manuell' }], 'moumi');
+
+  const q1 = await store.patchBook(-570, { readStatus: 'Leser nå' }, 'Ny manuell', null, { queueOffline: true });
+  assert.equal(q1.queued, true);
+  assert.equal(store.books[0].readStatus, 'Leser nå', 'Optimistic UI update must apply immediately while offline');
+  const q2 = await store.patchBook(-570, { onReadingTable: true }, 'Ny manuell', null, { queueOffline: true });
+  assert.equal(q2.queued, true);
+  assert.equal(store.getPendingOutboxCount(), 2);
+
+  online = true;
+  const flushed = await store.flushOutbox();
+  assert.equal(flushed, 2);
+  assert.equal(sentActions[0].nr, -570);
+  assert.equal(sentActions[1].nr, 570, 'Second queued item must reuse promoted positive Nr.');
+  assert.equal(store.getPendingOutboxCount(), 0);
+});
+
 if (fs.existsSync(previewPath)) {
   await test('Real local-preview.json schema parity, dual-title search, vibes & insights', () => {
     const raw = JSON.parse(fs.readFileSync(previewPath, 'utf-8'));

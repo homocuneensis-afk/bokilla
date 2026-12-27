@@ -35,7 +35,7 @@ export function isValidAppsScriptUrl(url) {
     return (
       parsed.protocol === 'https:' &&
       parsed.hostname === 'script.google.com' &&
-      parsed.pathname.startsWith('/macros/s/')
+      /^\/(?:a\/macros\/[^/]+\/|macros\/)s\/[^/]+\/exec$/.test(parsed.pathname)
     );
   } catch {
     return false;
@@ -147,6 +147,8 @@ export class Store {
     this.mutationSeq = 0;
     this.syncPromise = null;
     this.lastSyncChangedCount = 0;
+    this.serverApiVersion = null;
+    this._warnedOldBackend = false;
   }
 
   subscribe(fn) {
@@ -349,10 +351,45 @@ export class Store {
     return Array.isArray(list) ? list : [];
   }
 
+  getPendingOutboxCount() {
+    return this.getOutbox().length;
+  }
+
   queueOutboxPatch(entry) {
     const list = this.getOutbox().filter((x) => x.clientRequestId !== entry.clientRequestId);
     list.push({ ...entry, queuedAt: new Date().toISOString() });
     safeWriteJSON(this.storage, OUTBOX_KEY, list.slice(-25));
+  }
+
+  applyLocalPatch_(nr, patchFields, profile, serverMerge = null) {
+    const idx = this.books.findIndex((b) => b.nr === nr);
+    if (idx === -1) return null;
+    const cur = this.books[idx];
+    const mergedRaw = { ...bookToRawRow(cur), ...patchFields };
+    if (serverMerge && serverMerge.finishTransition) {
+      const rHeaders = READER_FIELD_HEADERS[profile];
+      const readerCur = cur.readers?.[profile] || cur;
+      const endDate = String(serverMerge.endDate || '').trim();
+      const skipIncrement =
+        (readerCur.isRead && !endDate) ||
+        (readerCur.isRead && endDate && readerCur.dateRead === endDate);
+      if (!skipIncrement) {
+        mergedRaw[rHeaders.readCount] = (readerCur.readCount || 0) + 1;
+      }
+      if (serverMerge.startDate && endDate && serverMerge.startDate <= endDate) {
+        const entry = `Leseperiode: ${serverMerge.startDate}-${endDate}`;
+        const prevNote = String(mergedRaw[rHeaders.readingNote] || '').trim();
+        if (!prevNote.includes(entry)) {
+          mergedRaw[rHeaders.readingNote] = prevNote ? `${prevNote}\n${entry}` : entry;
+        }
+      }
+    }
+    const updated = normalizeBook(mergedRaw, idx, this.getActiveProfile());
+    this.books[idx] = updated;
+    this.mutationSeq++;
+    this.saveCache();
+    this.emit('local-edit', { oldNr: nr, newNr: updated.nr });
+    return updated;
   }
 
   async flushOutbox() {
@@ -360,19 +397,50 @@ export class Store {
     const queue = this.getOutbox();
     if (!queue.length) return 0;
     const remaining = [];
+    const promotedNrs = new Map();
     let flushed = 0;
-    const profile = this.getActiveProfile();
-    for (const item of queue) {
+    const activeProfile = this.getActiveProfile();
+    const RETRYABLE_CODES = new Set([
+      'NETWORK',
+      'OFFLINE',
+      'LOCK_TIMEOUT',
+      'NON_JSON_RESPONSE',
+      'SERVER_ERROR',
+      'UNAUTHORIZED',
+      'TOKEN_NOT_CONFIGURED',
+    ]);
+
+    for (let i = 0; i < queue.length; i++) {
+      const item = queue[i];
+      if (promotedNrs.has(item.nr)) {
+        const newNr = promotedNrs.get(item.nr);
+        item.nr = newNr;
+        if (item.payload) item.payload.nr = newNr;
+      }
       const res = await this.postGas(item.payload);
       if (res && res.ok && res.book) {
         flushed++;
         this.mutationSeq++;
-        const updatedBook = normalizeBook(res.book, 0, profile);
+        const updatedBook = normalizeBook(res.book, 0, activeProfile);
+        if (item.nr < 0 && updatedBook.nr > 0) {
+          promotedNrs.set(item.nr, updatedBook.nr);
+        }
         const idx = this.books.findIndex((b) => b.nr === item.nr || b.nr === updatedBook.nr);
         if (idx !== -1) this.books[idx] = updatedBook;
         else this.books.push(updatedBook);
-      } else if (!res || res.code === 'NETWORK' || res.code === 'OFFLINE' || res.code === 'LOCK_TIMEOUT') {
-        remaining.push(item);
+      } else if (!res || RETRYABLE_CODES.has(res.code)) {
+        remaining.push(...queue.slice(i));
+        if (res && (res.code === 'UNAUTHORIZED' || res.code === 'TOKEN_NOT_CONFIGURED')) {
+          this.notify('error', res.error || 'Ugyldig nøkkel — ventende endringer er beholdt i kø.');
+        }
+        break;
+      } else {
+        if (res.code === 'CONFLICT' && res.live) {
+          const liveBook = normalizeBook(res.live, 0, activeProfile);
+          const idx = this.books.findIndex((b) => b.nr === item.nr || b.nr === liveBook.nr);
+          if (idx !== -1) this.books[idx] = liveBook;
+        }
+        this.notify('error', res.error || 'En ventende offline-endring kunne ikke lagres og ble hoppet over.');
       }
     }
     safeWriteJSON(this.storage, OUTBOX_KEY, remaining);
@@ -436,10 +504,20 @@ export class Store {
         this.books = nextBooks;
         this.lastError = '';
         this.syncStatus = 'synced';
+        this.serverApiVersion = res.apiVersion || null;
         this.saveCache(res.serverTime || new Date().toISOString());
         this.emit('sync', { changedCount });
 
-        if (changedCount > 0 && background && prevBooks.length > 0) {
+        if (
+          !res.apiVersion &&
+          Array.isArray(res.books) &&
+          res.books.length > 0 &&
+          !Object.prototype.hasOwnProperty.call(res.books[0], 'Lest (Boubi)') &&
+          !this._warnedOldBackend
+        ) {
+          this._warnedOldBackend = true;
+          this.notify('error', 'Google Apps Script kjører gammel versjon. Oppdater Code.gs (Manage deployments → New version) så Boubi-profilen og sletting fungerer.');
+        } else if (changedCount > 0 && background && prevBooks.length > 0) {
           this.notify('info', `Hentet ${changedCount} ${changedCount === 1 ? 'endring' : 'endringer'} fra Google Sheets.`);
         } else if (!background) {
           this.notify('success', `Synkronisert (${nextBooks.length} bøker).`);
@@ -468,27 +546,8 @@ export class Store {
     }
 
     if (!this.isConfigured()) {
-      const idx = this.books.findIndex((b) => b.nr === nr);
-      if (idx === -1) return { ok: false, code: 'NOT_FOUND', error: 'Fant ikke boken lokalt.' };
-      const cur = this.books[idx];
-      const mergedRaw = { ...bookToRawRow(cur), ...patchFields };
-      if (hasServerMerge) {
-        const rHeaders = READER_FIELD_HEADERS[profile];
-        const readerCur = cur.readers?.[profile] || cur;
-        mergedRaw[rHeaders.readCount] = (readerCur.readCount || 0) + 1;
-        if (serverMerge.startDate && serverMerge.endDate && serverMerge.startDate <= serverMerge.endDate) {
-          const entry = `Leseperiode: ${serverMerge.startDate}-${serverMerge.endDate}`;
-          const prevNote = String(mergedRaw[rHeaders.readingNote] || '').trim();
-          if (!prevNote.includes(entry)) {
-            mergedRaw[rHeaders.readingNote] = prevNote ? `${prevNote}\n${entry}` : entry;
-          }
-        }
-      }
-      const updated = normalizeBook(mergedRaw, idx, this.getActiveProfile());
-      this.books[idx] = updated;
-      this.mutationSeq++;
-      this.saveCache();
-      this.emit('local-edit', { oldNr: nr, newNr: updated.nr });
+      const updated = this.applyLocalPatch_(nr, patchFields, profile, hasServerMerge ? serverMerge : null);
+      if (!updated) return { ok: false, code: 'NOT_FOUND', error: 'Fant ikke boken lokalt.' };
       this.notify('info', 'Lagret lokalt i forhåndsvisning (koble til Google Sheets for permanent lagring).');
       return { ok: true, book: updated, oldNr: nr, newNr: updated.nr, preview: true };
     }
@@ -507,8 +566,9 @@ export class Store {
     if (!this.isOnline()) {
       if (options.queueOffline) {
         this.queueOutboxPatch({ nr, clientRequestId, payload });
-        this.notify('info', 'Offline: endringen er lagt i kø og sendes når du er på nett igjen.');
-        return { ok: false, code: 'QUEUED', error: 'Lagt i kø for synk når du er på nett.' };
+        const updated = this.applyLocalPatch_(nr, patchFields, profile, hasServerMerge ? serverMerge : null);
+        this.notify('info', 'Offline: endringen er vist lokalt og lagt i kø til du er på nett igjen.');
+        return { ok: true, queued: true, code: 'QUEUED', book: updated, oldNr: nr, newNr: updated?.nr ?? nr };
       }
       const msg = 'Krever nettforbindelse for å lagre til Google Sheets.';
       this.notify('error', msg);
@@ -539,8 +599,9 @@ export class Store {
       }
       if (res && res.code === 'NETWORK' && options.queueOffline) {
         this.queueOutboxPatch({ nr, clientRequestId, payload });
-        this.notify('info', 'Nettverksfeil: endringen er lagt i kø og sendes automatisk senere.');
-        return { ok: false, code: 'QUEUED', error: 'Lagt i kø for synk.' };
+        const updated = this.applyLocalPatch_(nr, patchFields, profile, hasServerMerge ? serverMerge : null);
+        this.notify('info', 'Nettverksfeil: endringen er vist lokalt og sendes automatisk senere.');
+        return { ok: true, queued: true, code: 'QUEUED', book: updated, oldNr: nr, newNr: updated?.nr ?? nr };
       }
       this.notify('error', (res && res.error) || 'Kunne ikke lagre endringen.');
       return res || { ok: false, code: 'ERROR', error: 'Ukjent feil.' };

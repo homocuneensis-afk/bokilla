@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'bokilla-shell-v7';
+const CACHE_VERSION = 'bokilla-shell-v8';
 const RUNTIME_CACHE = 'bokilla-cdn-v1';
 
 const SHELL_FILES = [
@@ -42,21 +42,6 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-async function networkFirstWithTimeout(request, timeoutMs = 2500) {
-  const cache = await caches.open(CACHE_VERSION);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const resp = await fetch(request, { signal: controller.signal });
-    clearTimeout(timer);
-    if (resp && resp.ok) cache.put(request, resp.clone());
-    return resp;
-  } catch {
-    clearTimeout(timer);
-    return (await cache.match(request)) || (await cache.match('./index.html'));
-  }
-}
-
 async function staleWhileRevalidate(request, cacheName) {
   const cache = await caches.open(cacheName);
   const cached = await cache.match(request);
@@ -76,7 +61,6 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Never cache Apps Script calls or live preview/data API calls
   if (
     url.hostname.includes('script.google.com') ||
     url.hostname.includes('script.googleusercontent.com') ||
@@ -85,21 +69,27 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Runtime-cache pinned CDN scripts (Chart.js, qrcode-generator, html5-qrcode)
   if (url.hostname === 'cdn.jsdelivr.net') {
     event.respondWith(staleWhileRevalidate(request, RUNTIME_CACHE));
     return;
   }
 
-  // Same-origin shell: network-first for HTML/CSS/JS when online (fast 2s fallback to versioned cache offline)
+  // Same-origin shell: revalidate HTML/manifest past GitHub Pages' 10-min max-age when online
   if (url.origin === self.location.origin) {
+    const isNavOrManifest =
+      request.mode === 'navigate' ||
+      url.pathname.endsWith('.webmanifest') ||
+      url.pathname.endsWith('.html');
+    const timeoutMs = isNavOrManifest ? 4500 : 2500;
+
     event.respondWith(
       (async () => {
         const cache = await caches.open(CACHE_VERSION);
         const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 2000);
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
-          const resp = await fetch(request, { signal: ctrl.signal });
+          const fetchReq = isNavOrManifest ? new Request(request, { cache: 'no-cache' }) : request;
+          const resp = await fetch(fetchReq, { signal: ctrl.signal });
           clearTimeout(timer);
           if (resp && resp.ok) {
             cache.put(request, resp.clone());

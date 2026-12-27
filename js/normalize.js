@@ -379,6 +379,21 @@ export function isOwnedOnShelf(book) {
   return (lowOwner === 'egen' || lowOwner === 'utlånt') && Boolean(book?.isPhysicalFormat);
 }
 
+/**
+ * Single centralized suggestion eligibility predicate shared by insights, vibes, and wheel.
+ */
+export function isSuggestionEligible(book, { includeNonPhysical = false } = {}) {
+  if (!book || book.isRead) return false;
+  const rs = cleanStr(book.readStatus).toLowerCase();
+  if (rs === 'ikke lest ferdig (dnf)' || rs === 'leser nå' || rs === 'på pause') return false;
+  const lowOwner = cleanStr(book.ownerStatus).toLowerCase();
+  if (lowOwner === 'utlånt' || lowOwner === 'gitt bort' || lowOwner === 'ønskeliste' || lowOwner === 'returnert / fjernet') {
+    return false;
+  }
+  if (!includeNonPhysical && !book.isPhysicalFormat) return false;
+  return true;
+}
+
 function normalizeReaderState(readVal, headersMap, legacyRawLoanOrTable = '') {
   const readStatus = cleanStr(readVal(headersMap.readStatus));
   const isRead = parseTruthy(readVal(headersMap.isRead)) || readStatus.toLowerCase() === 'lest';
@@ -448,6 +463,7 @@ export function projectBookForProfile(book, profile = 'moumi') {
       dateReadPrecision,
       readCount: (m.readCount || 0) + (b.readCount || 0) || null,
       rating,
+      hasAnyFiveStar: m.rating === 5 || b.rating === 5,
       readingNote: [m.readingNote ? `Moumi: ${m.readingNote}` : '', b.readingNote ? `Boubi: ${b.readingNote}` : ''].filter(Boolean).join('\n'),
       readingPeriodDays: readingEvents.length ? readingEvents[readingEvents.length - 1].days : null,
       readingEvents,

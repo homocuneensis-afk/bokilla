@@ -7,6 +7,8 @@
  * Layer 3: User 4-5* taste DNA boost from reading history
  */
 
+import { isSuggestionEligible } from './normalize.js';
+
 export const SEASONS = ['Vår', 'Sommer', 'Høst', 'Vinter'];
 
 export const MOODS = [
@@ -162,15 +164,7 @@ export function profileBookVibe(book, tasteProfile = null) {
 
 export function getVibeRecommendations(books, { season = '', mood = '', tempo = '', limit = 8, includeNonPhysical = false } = {}) {
   const taste = buildTasteProfile(books);
-  const pool = books.filter((b) => {
-    if (b.isRead) return false;
-    const rs = (b.readStatus || '').toLowerCase();
-    if (rs === 'ikke lest ferdig (dnf)' || rs === 'leser nå') return false;
-    const os = (b.ownerStatus || '').toLowerCase();
-    if (os === 'utlånt' || os === 'gitt bort' || os === 'returnert / fjernet' || os === 'ønskeliste') return false;
-    if (!includeNonPhysical && !b.isPhysicalFormat) return false;
-    return true;
-  });
+  const pool = books.filter((b) => isSuggestionEligible(b, { includeNonPhysical }));
 
   const scored = [];
   for (const book of pool) {

@@ -420,8 +420,10 @@ export async function startBarcodeScanner(containerEl, videoEl, onDetected, onEr
       { facingMode: 'environment' },
       { fps: 10, qrbox: { width: 240, height: 110 } },
       async (decodedText) => {
+        const clean = normalizeIsbn(decodedText);
+        if (!isValidIsbn(clean)) return;
         await stop();
-        onDetected(decodedText);
+        onDetected(clean);
       },
       () => {}
     );

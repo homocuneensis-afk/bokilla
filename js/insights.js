@@ -4,7 +4,7 @@
  * calendar-year boundary predicates for Hylle-bingo squares 1, 4, and 9.
  */
 
-import { getTodayOsloISO, findDuplicateNumbers, isValidOwnerStatus, PROFILES } from './normalize.js';
+import { getTodayOsloISO, findDuplicateNumbers, isValidOwnerStatus, isSuggestionEligible, PROFILES } from './normalize.js';
 
 export function filterByScope(books, scope = 'owned_physical') {
   return books.filter((b) => {
@@ -18,14 +18,6 @@ export function filterByScope(books, scope = 'owned_physical') {
     }
     return true;
   });
-}
-
-function isSuggestionEligible(b) {
-  if (b.isRead) return false;
-  const rs = (b.readStatus || '').toLowerCase();
-  if (rs === 'ikke lest ferdig (dnf)' || rs === 'leser nå' || rs === 'på pause') return false;
-  const lowOwner = (b.ownerStatus || '').toLowerCase();
-  return lowOwner !== 'utlånt' && lowOwner !== 'gitt bort' && lowOwner !== 'ønskeliste' && lowOwner !== 'returnert / fjernet';
 }
 
 function hashSeed(str) {
@@ -347,7 +339,7 @@ export function computeInsights(allBooks, scope = 'owned_physical', todayISO = g
   }
 
   // 8. Del 6: 5★-DNA-matcher (profile 5★ books & score unread)
-  const fiveStar = readBooks.filter((b) => b.rating === 5);
+  const fiveStar = readBooks.filter((b) => b.rating === 5 || b.hasAnyFiveStar);
   if (fiveStar.length >= 3 && ownedUnread.length >= 4) {
     const genreW = new Map();
     const langW = new Map();
@@ -500,6 +492,15 @@ export function computeExpedition(allBooks, annualGoal = 35, todayISO = getToday
   const physicalOwned = filterByScope(allBooks, 'owned_physical');
   const activeAll = filterByScope(allBooks, 'all');
 
+  const isHousehold = allBooks.some((b) => b.activeProfile === 'household');
+  const readerReadInYear = (r, yr) => {
+    if (!r || !r.isRead) return false;
+    if (r.readEvents && r.readEvents.length) {
+      return r.readEvents.some((ev) => ev.endDate && ev.endDate.startsWith(String(yr)));
+    }
+    return Boolean(r.dateRead && r.dateRead.startsWith(String(yr)));
+  };
+
   const hasReadInYear = (b, yr) => {
     if (!b.isRead) return false;
     if (b.readEvents && b.readEvents.length) {
@@ -512,8 +513,16 @@ export function computeExpedition(allBooks, annualGoal = 35, todayISO = getToday
   const readThisYearOwnShelf = readThisYear.filter(
     (b) => ['egen', 'utlånt'].includes((b.ownerStatus || '').toLowerCase()) && b.isPhysicalFormat
   );
-  const ownShelfPct = readThisYear.length
-    ? Math.round((readThisYearOwnShelf.length * 100) / readThisYear.length)
+  const readThisYearCount = isHousehold
+    ? activeAll.reduce((sum, b) => sum + (readerReadInYear(b.readers?.moumi, currentYear) ? 1 : 0) + (readerReadInYear(b.readers?.boubi, currentYear) ? 1 : 0), 0)
+    : readThisYear.length;
+  const readThisYearOwnShelfCount = isHousehold
+    ? activeAll
+        .filter((b) => ['egen', 'utlånt'].includes((b.ownerStatus || '').toLowerCase()) && b.isPhysicalFormat)
+        .reduce((sum, b) => sum + (readerReadInYear(b.readers?.moumi, currentYear) ? 1 : 0) + (readerReadInYear(b.readers?.boubi, currentYear) ? 1 : 0), 0)
+    : readThisYearOwnShelf.length;
+  const ownShelfPct = readThisYearCount
+    ? Math.round((readThisYearOwnShelfCount * 100) / readThisYearCount)
     : 0;
 
   const shelfMap = getShelfStats(physicalOwned);
@@ -526,7 +535,7 @@ export function computeExpedition(allBooks, annualGoal = 35, todayISO = getToday
 
   for (const b of activeAll) {
     if (!b.isRead) continue;
-    if (b.rating === 5 && isRealAuthor(b.authorSorted)) {
+    if ((b.rating === 5 || b.hasAnyFiveStar) && isRealAuthor(b.authorSorted)) {
       if (!fiveStarAuthorsBefore.has(b.authorSorted)) fiveStarAuthorsBefore.set(b.authorSorted, new Set());
       fiveStarAuthorsBefore.get(b.authorSorted).add(b.nr);
     }
@@ -614,8 +623,8 @@ export function computeExpedition(allBooks, annualGoal = 35, todayISO = getToday
   return {
     currentYear,
     annualGoal: Math.max(1, Number(annualGoal) || 35),
-    readThisYearCount: readThisYear.length,
-    readThisYearOwnShelfCount: readThisYearOwnShelf.length,
+    readThisYearCount,
+    readThisYearOwnShelfCount,
     ownShelfPct,
     totalPhysicalOwned: physicalOwned.length,
     totalPhysicalRead,
