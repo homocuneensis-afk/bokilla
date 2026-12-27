@@ -4,7 +4,7 @@
  * calendar-year boundary predicates for Hylle-bingo squares 1, 4, and 9.
  */
 
-import { getTodayOsloISO, findDuplicateNumbers, isValidOwnerStatus, isSuggestionEligible, PROFILES } from './normalize.js';
+import { getTodayOsloISO, findDuplicateNumbers, isValidOwnerStatus, isSuggestionEligible, isPausedReading, PROFILES } from './normalize.js';
 
 export function filterByScope(books, scope = 'owned_physical') {
   return books.filter((b) => {
@@ -325,7 +325,7 @@ export function computeInsights(allBooks, scope = 'owned_physical', todayISO = g
   }
 
   // 7. Paused books ("Plukk opp igjen")
-  const pausedBooks = scoped.filter((b) => !b.isRead && (b.readStatus || '').toLowerCase() === 'på pause');
+  const pausedBooks = scoped.filter((b) => isPausedReading(b));
   if (pausedBooks.length) {
     cards.push({
       id: 'paused-pickup',

@@ -26,6 +26,9 @@ import {
   parseLoanInfo,
   formatLoanString,
   bookToRawRow,
+  isReadingNow,
+  isPausedReading,
+  isRereading,
 } from '../js/normalize.js';
 import { Store, isValidAppsScriptUrl, encodeConnectHash, decodeConnectHash } from '../js/sync.js';
 import { computeInsights, computeExpedition, computeHouseholdComparison, filterByScope, getCleanupItems, pickTonightBooks, detectColumnMisalignment } from '../js/insights.js';
@@ -450,6 +453,93 @@ await test('Bokilla v3.1: Offline FIFO outbox, optimistic UI, paused vibes, hous
   assert.equal(sentActions[0].nr, -570);
   assert.equal(sentActions[1].nr, 570, 'Second queued item must reuse promoted positive Nr.');
   assert.equal(store.getPendingOutboxCount(), 0);
+});
+
+await test('Re-reading lifecycle: Lest tidligere + Leser nå / På pause / Lesebordet / Ferdig gjenlest', async () => {
+  const baseRow = {
+    'Nr.': 301,
+    'Eierstatus': 'Egen',
+    'Hovedsjanger': 'Roman',
+    'Originaltittel': 'Gjenlesingsbok',
+    'Utgavetittel': 'Gjenlesingsbok',
+    'Lest (avkryss)': true,
+    'Lesestatus': 'Lest',
+    'Dato lest': '2024-05-10',
+    'Antall ganger lest': 1,
+    'Vurdering (★)': 5,
+    'Lese-notat': '',
+    'Lesebord (Moumi)': '',
+  };
+
+  const fakeFetch = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    if (body.action === 'patchBook') {
+      const live = { ...baseRow, ...body.patchFields };
+      if (body.serverMerge?.finishTransition) {
+        live['Antall ganger lest'] = (baseRow['Antall ganger lest'] || 0) + 1;
+        if (body.serverMerge.startDate && body.serverMerge.endDate) {
+          live['Lese-notat'] = `Leseperiode: ${body.serverMerge.startDate}-${body.serverMerge.endDate}`;
+        }
+      }
+      return { ok: true, text: async () => JSON.stringify({ ok: true, apiVersion: '3.0', book: live }) };
+    }
+    return { ok: true, text: async () => JSON.stringify({ ok: false }) };
+  };
+
+  const store = new Store({ storage: makeMemoryStorage(), fetchImpl: fakeFetch });
+  store.saveConfig({ apiUrl: 'https://script.google.com/macros/s/abc/exec', token: 'r'.repeat(32) });
+  store.books = normalizeCatalog([baseRow], 'moumi');
+
+  // 1. Place previously-read book on Lesebordet -> eligible for Wheel table mode
+  await store.patchBook(301, { onReadingTable: true }, 'Gjenlesingsbok');
+  assert.equal(buildWheelCandidates(store.books, { mode: 'table' }).totalPool, 1);
+
+  // 2. Start re-reading: keeps isRead === true while Leser nå === true
+  await store.patchBook(301, { readStatus: 'Leser nå', dateStarted: '2026-12-27', onReadingTable: false }, 'Gjenlesingsbok');
+  const active = store.books[0];
+  assert.equal(active.isRead, true);
+  assert.equal(isReadingNow(active), true);
+  assert.equal(isRereading(active), true);
+  assert.equal(computeExpedition(store.books, 35, '2026-12-27').totalPhysicalRead, 1);
+  assert.equal(pickTonightBooks(store.books, {}, 5).totalMatches, 0);
+  assert.equal(getVibeRecommendations(store.books, { season: '', mood: '', tempo: '' }).length, 0);
+  assert.equal(buildWheelCandidates(store.books, { mode: 'all' }).totalPool, 0);
+
+  // 3. Pause re-reading -> still isRead + isPausedReading + isRereading
+  await store.patchBook(301, { readStatus: 'På pause' }, 'Gjenlesingsbok');
+  assert.equal(store.books[0].isRead, true);
+  assert.equal(isPausedReading(store.books[0]), true);
+  assert.equal(isRereading(store.books[0]), true);
+
+  // 4. Finish re-reading -> increments readCount to 2, updates dateRead, appends Leseperiode
+  await store.patchBook(
+    301,
+    { isRead: true, readStatus: 'Lest', dateRead: '2026-12-30', dateStarted: '' },
+    'Gjenlesingsbok',
+    { finishTransition: true, startDate: '2026-12-27', endDate: '2026-12-30' }
+  );
+  assert.equal(store.books[0].readCount, 2);
+  assert.equal(store.books[0].dateRead, '2026-12-30');
+  assert.equal(isRereading(store.books[0]), false);
+  assert.ok(store.books[0].readingNote.includes('Leseperiode: 2026-12-27-2026-12-30'));
+  assert.equal(computeExpedition(store.books, 35, '2026-12-30').readThisYearCount, 1);
+
+  // 5. Merge readEvents when Lese-notat has older Leseperiode and Dato lest has newer date
+  const mergedEvBook = normalizeBook({
+    ...baseRow,
+    'Lese-notat': 'Leseperiode: 2025-02-15-2025-02-19',
+    'Dato lest': '2026-12-27',
+  });
+  assert.deepEqual(mergedEvBook.readEvents.map((e) => e.endDate), ['2025-02-19', '2026-12-27']);
+
+  // 6. Cancel re-read restores Lest while preserving original read history
+  store.books = normalizeCatalog([{ ...baseRow, 'Lesestatus': 'Leser nå', 'Dato startet': '2026-12-27' }], 'moumi');
+  await store.patchBook(301, { readStatus: 'Lest', dateStarted: '' }, 'Gjenlesingsbok');
+  assert.equal(store.books[0].isRead, true);
+  assert.equal(isRereading(store.books[0]), false);
+  assert.equal(store.books[0].readCount, 1);
+  assert.equal(store.books[0].dateRead, '2024-05-10');
+  assert.equal(store.books[0].rating, 5);
 });
 
 if (fs.existsSync(previewPath)) {

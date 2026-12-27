@@ -394,6 +394,18 @@ export function isSuggestionEligible(book, { includeNonPhysical = false } = {}) 
   return true;
 }
 
+export function isReadingNow(bookOrReader) {
+  return cleanStr(bookOrReader?.readStatus).toLowerCase() === 'leser nå';
+}
+
+export function isPausedReading(bookOrReader) {
+  return cleanStr(bookOrReader?.readStatus).toLowerCase() === 'på pause';
+}
+
+export function isRereading(bookOrReader) {
+  return Boolean(bookOrReader?.isRead) && (isReadingNow(bookOrReader) || isPausedReading(bookOrReader));
+}
+
 function normalizeReaderState(readVal, headersMap, legacyRawLoanOrTable = '') {
   const readStatus = cleanStr(readVal(headersMap.readStatus));
   const isRead = parseTruthy(readVal(headersMap.isRead)) || readStatus.toLowerCase() === 'lest';
@@ -406,9 +418,11 @@ function normalizeReaderState(readVal, headersMap, legacyRawLoanOrTable = '') {
   const dateStarted = parseSheetDate(readVal(headersMap.dateStarted));
   const readingEvents = extractReadingEvents(readingNote);
   const readingPeriodDays = readingEvents.length ? readingEvents[readingEvents.length - 1].days : null;
-  const readEvents = readingEvents.length
-    ? readingEvents.map((ev) => ({ ...ev, precision: 'day' }))
-    : (isRead && dateRead ? [{ startDate: null, endDate: dateRead, days: null, precision: dateReadPrecision }] : []);
+  const readEvents = readingEvents.map((ev) => ({ ...ev, precision: 'day' }));
+  if (isRead && dateRead && !readEvents.some((ev) => ev.endDate === dateRead)) {
+    readEvents.push({ startDate: null, endDate: dateRead, days: null, precision: dateReadPrecision });
+    readEvents.sort((a, b) => (a.endDate || '').localeCompare(b.endDate || ''));
+  }
 
   const tableCell = cleanStr(readVal(headersMap.readingTableRaw));
   const onReadingTable = tableCell
@@ -448,9 +462,11 @@ export function projectBookForProfile(book, profile = 'moumi') {
     const rating = ratings.length
       ? Math.round((ratings.reduce((s, v) => s + v, 0) / ratings.length) * 4) / 4
       : null;
-    const readStatus = isRead
-      ? 'Lest'
-      : (m.readStatus || b.readStatus || '');
+    const readStatus = (isReadingNow(m) || isReadingNow(b))
+      ? 'Leser nå'
+      : ((!isRead && (isPausedReading(m) || isPausedReading(b)))
+        ? 'På pause'
+        : (isRead ? 'Lest' : (m.readStatus || b.readStatus || '')));
     return {
       ...book,
       activeProfile: 'household',
@@ -650,6 +666,7 @@ export function matchesSearch(book, rawQuery) {
     book.editionLanguage,
     book.originalLanguage,
     book.notes,
+    book.readStatus || '',
     book.readingNote,
     book.readers?.moumi?.readingNote || '',
     book.readers?.boubi?.readingNote || '',

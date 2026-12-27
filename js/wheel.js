@@ -3,22 +3,30 @@
  * Supports candidate filtering, theme-aware colors, reduced motion, and spin callback.
  */
 
-import { getDisplayTitle, isSuggestionEligible } from './normalize.js';
+import { getDisplayTitle, isSuggestionEligible, isReadingNow } from './normalize.js';
 
 export function buildWheelCandidates(books, { mode = 'all', vibeBooks = null, maxSlices = 10 } = {}) {
-  let pool = books.filter((b) => isSuggestionEligible(b));
-
+  let pool;
   if (mode === 'table') {
-    pool = pool.filter((b) => b.onReadingTable);
-  } else if (mode === 'short') {
-    pool = pool.filter((b) => b.pages && b.pages <= 250);
-  } else if (mode === 'partner') {
-    const partnerRead = pool.filter((b) => b.partner?.isRead);
-    const highRated = partnerRead.filter((b) => b.partner.rating !== null && b.partner.rating >= 4);
-    pool = highRated.length >= 3 ? highRated : partnerRead;
-  } else if (mode === 'vibe' && Array.isArray(vibeBooks) && vibeBooks.length) {
-    const vibeSet = new Set(vibeBooks.map((b) => b.nr));
-    pool = pool.filter((b) => vibeSet.has(b.nr));
+    pool = books.filter(
+      (b) =>
+        b &&
+        b.onReadingTable &&
+        !isReadingNow(b) &&
+        !['utlånt', 'gitt bort', 'returnert / fjernet'].includes((b.ownerStatus || '').trim().toLowerCase())
+    );
+  } else {
+    pool = books.filter((b) => isSuggestionEligible(b));
+    if (mode === 'short') {
+      pool = pool.filter((b) => b.pages && b.pages <= 250);
+    } else if (mode === 'partner') {
+      const partnerRead = pool.filter((b) => b.partner?.isRead);
+      const highRated = partnerRead.filter((b) => b.partner.rating !== null && b.partner.rating >= 4);
+      pool = highRated.length >= 3 ? highRated : partnerRead;
+    } else if (mode === 'vibe' && Array.isArray(vibeBooks) && vibeBooks.length) {
+      const vibeSet = new Set(vibeBooks.map((b) => b.nr));
+      pool = pool.filter((b) => vibeSet.has(b.nr));
+    }
   }
 
   const copy = [...pool];

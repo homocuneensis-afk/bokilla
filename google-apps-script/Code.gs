@@ -722,7 +722,9 @@ function handlePatchBook_(body) {
         sheet.getRange(sheetRow, countCol).setValue(baseCount + 1);
       }
       if (noteCol && effectiveStart && endDate) {
-        const liveNote = liveRow[noteCol - 1];
+        const liveNote = Object.prototype.hasOwnProperty.call(patchFields, pHeaders.note)
+          ? patchFields[pHeaders.note]
+          : liveRow[noteCol - 1];
         const merged = mergeLeseperiodeServer_(liveNote, effectiveStart, endDate);
         if (merged !== String(liveNote || '').trim()) {
           sheet.getRange(sheetRow, noteCol).setValue(sanitizeForSheet_(pHeaders.note, merged));
@@ -873,7 +875,8 @@ function onEdit(e) {
         if (checked) {
           if (statusCol) {
             const sc = sheet.getRange(sheetRow, statusCol);
-            if (!String(sc.getValue() || '').trim()) sc.setValue('Lest');
+            const curStatus = String(sc.getValue() || '').trim().toLowerCase();
+            if (!curStatus || curStatus === 'ulest') sc.setValue('Lest');
           }
           if (dateCol) {
             const dc = sheet.getRange(sheetRow, dateCol);

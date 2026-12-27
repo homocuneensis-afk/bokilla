@@ -13,6 +13,9 @@ import {
   formatTagsAndMood,
   formatLoanString,
   isGivenAway,
+  isReadingNow,
+  isPausedReading,
+  isRereading,
   projectCatalogForProfile,
   PRESET_MOODS,
   PRESET_TEMPOS,
@@ -387,8 +390,8 @@ function renderSalon() {
   }
 
   // Reading Now + På pause (minimalist — NO page-number progress bar!)
-  const readingNow = books.filter((b) => (b.readStatus || '').toLowerCase() === 'leser nå' && !b.isRead);
-  const pausedBooks = books.filter((b) => (b.readStatus || '').toLowerCase() === 'på pause' && !b.isRead);
+  const readingNow = books.filter((b) => isReadingNow(b));
+  const pausedBooks = books.filter((b) => isPausedReading(b));
   const rnMeta = document.getElementById('reading-now-meta');
   if (rnMeta) rnMeta.textContent = readingNow.length ? `${readingNow.length} aktiv${readingNow.length > 1 ? 'e' : ''}` : 'Ingen aktive akkurat nå';
   const rnList = document.getElementById('reading-now-list');
@@ -405,11 +408,13 @@ function renderSalon() {
         body.className = 'reading-now-card__body';
         body.innerHTML = `
           <button type="button" class="reading-now-card__title btn-link">${esc(getDisplayTitle(b))}</button>
-          <div class="muted">${esc(b.author || b.authorSorted)}${b.dateStarted ? ` · Startet ${esc(b.dateStarted)}` : ''}</div>
+          <div class="muted">${b.isRead ? 'Gjenlesing · ' : ''}${esc(b.author || b.authorSorted)}${b.dateStarted ? ` · Startet ${esc(b.dateStarted)}` : ''}</div>
           <div class="reading-now-card__actions">
-            <button type="button" class="btn btn--primary btn--sm" data-action="finish">Ferdiglest ✓</button>
+            <button type="button" class="btn btn--primary btn--sm" data-action="finish">${b.isRead ? 'Ferdig gjenlest ✓' : 'Ferdiglest ✓'}</button>
             <button type="button" class="btn btn--ghost btn--sm" data-action="pause">Pause</button>
-            <button type="button" class="btn btn--ghost btn--sm" data-action="dnf">DNF</button>
+            ${b.isRead
+              ? '<button type="button" class="btn btn--ghost btn--sm" data-action="cancel-reread">Avbryt gjenlesing</button>'
+              : '<button type="button" class="btn btn--ghost btn--sm" data-action="dnf">DNF</button>'}
           </div>
         `;
         body.querySelector('.reading-now-card__title').addEventListener('click', () => openDrawer(b.nr));
@@ -417,7 +422,8 @@ function renderSalon() {
         body.querySelector('[data-action="pause"]').addEventListener('click', async () => {
           await store.patchBook(b.nr, { readStatus: 'På pause' }, b.originalTitle || b.editionTitle, null, { queueOffline: true });
         });
-        body.querySelector('[data-action="dnf"]').addEventListener('click', async () => {
+        body.querySelector('[data-action="cancel-reread"]')?.addEventListener('click', () => cancelReread(b));
+        body.querySelector('[data-action="dnf"]')?.addEventListener('click', async () => {
           await store.patchBook(b.nr, { readStatus: 'Ikke lest ferdig (DNF)' }, b.originalTitle || b.editionTitle, null, { queueOffline: true });
         });
         card.appendChild(body);
@@ -432,15 +438,18 @@ function renderSalon() {
         body.className = 'reading-now-card__body';
         body.innerHTML = `
           <button type="button" class="reading-now-card__title btn-link">${esc(getDisplayTitle(b))}</button>
-          <div class="muted">På pause · ${esc(b.author || b.authorSorted)}${b.dateStarted ? ` · Startet ${esc(b.dateStarted)}` : ''}</div>
+          <div class="muted">${b.isRead ? 'Gjenlesing på pause' : 'På pause'} · ${esc(b.author || b.authorSorted)}${b.dateStarted ? ` · Startet ${esc(b.dateStarted)}` : ''}</div>
           <div class="reading-now-card__actions">
             <button type="button" class="btn btn--secondary btn--sm" data-action="resume">Fortsett</button>
-            <button type="button" class="btn btn--ghost btn--sm" data-action="dnf">DNF</button>
+            ${b.isRead
+              ? '<button type="button" class="btn btn--ghost btn--sm" data-action="cancel-reread">Avbryt gjenlesing</button>'
+              : '<button type="button" class="btn btn--ghost btn--sm" data-action="dnf">DNF</button>'}
           </div>
         `;
         body.querySelector('.reading-now-card__title').addEventListener('click', () => openDrawer(b.nr));
         body.querySelector('[data-action="resume"]').addEventListener('click', () => startReading(b));
-        body.querySelector('[data-action="dnf"]').addEventListener('click', async () => {
+        body.querySelector('[data-action="cancel-reread"]')?.addEventListener('click', () => cancelReread(b));
+        body.querySelector('[data-action="dnf"]')?.addEventListener('click', async () => {
           await store.patchBook(b.nr, { readStatus: 'Ikke lest ferdig (DNF)' }, b.originalTitle || b.editionTitle, null, { queueOffline: true });
         });
         card.appendChild(body);
@@ -450,7 +459,7 @@ function renderSalon() {
   }
 
   // Lesebordet
-  const onTable = books.filter((b) => b.onReadingTable && !b.isRead && (b.readStatus || '').toLowerCase() !== 'leser nå' && !isGivenAway(b));
+  const onTable = books.filter((b) => b.onReadingTable && !isReadingNow(b) && !isGivenAway(b));
   const tableEl = document.getElementById('reading-table-list');
   if (tableEl) {
     tableEl.innerHTML = '';
@@ -460,7 +469,7 @@ function renderSalon() {
       for (const b of onTable) {
         const card = createBookCard(b, {
           extraButton: {
-            label: 'Start lesing',
+            label: b.isRead ? 'Les på nytt' : 'Start lesing',
             onClick: () => startReading(b),
           },
         });
@@ -937,10 +946,12 @@ function createBookCard(book, { extraButton = null } = {}) {
     statusHtml = `<span class="status-tag status-tag--given">Gitt bort${book.isRead ? ' · Lest' : ''}</span>`;
   } else if ((book.ownerStatus || '').toLowerCase() === 'utlånt') {
     statusHtml = `<span class="status-tag status-tag--loan">Utlånt${book.loanedTo ? `: ${esc(book.loanedTo)}` : ''}</span>`;
+  } else if (isReadingNow(book)) {
+    statusHtml = `<span class="status-tag status-tag--reading">${book.isRead ? 'Leser nå · Lest før' : 'Leser nå'}</span>`;
+  } else if (isPausedReading(book)) {
+    statusHtml = `<span class="status-tag status-tag--reading">${book.isRead ? 'På pause · Lest før' : 'På pause'}</span>`;
   } else if (book.isRead) {
-    statusHtml = `<span class="status-tag status-tag--read">Lest${book.rating ? ` ${formatStars(book.rating)}` : ''}</span>`;
-  } else if ((book.readStatus || '').toLowerCase() === 'leser nå') {
-    statusHtml = `<span class="status-tag status-tag--reading">Leser nå</span>`;
+    statusHtml = `<span class="status-tag status-tag--read">${book.onReadingTable ? 'Bord · ' : ''}Lest${book.readCount && book.readCount > 1 ? ` (${book.readCount}×)` : ''}${book.rating ? ` ${formatStars(book.rating)}` : ''}</span>`;
   } else if (book.onReadingTable) {
     statusHtml = `<span class="status-tag status-tag--reading">Bord</span>`;
   } else {
@@ -951,11 +962,10 @@ function createBookCard(book, { extraButton = null } = {}) {
 
   if (book.partner && book.partnerProfile) {
     const pShort = PROFILES[book.partnerProfile]?.shortName || '';
-    const pStatus = (book.partner.readStatus || '').toLowerCase();
-    if (pStatus === 'leser nå' && !book.partner.isRead) {
+    if (isReadingNow(book.partner)) {
       const pTag = document.createElement('span');
       pTag.className = 'partner-tag partner-tag--reading';
-      pTag.textContent = `${pShort} leser nå`;
+      pTag.textContent = `${pShort} leser nå${book.partner.isRead ? ' ↻' : ''}`;
       card.appendChild(pTag);
     } else if (book.partner.isRead) {
       const pTag = document.createElement('span');
@@ -1101,7 +1111,7 @@ function renderLibrary() {
             <td>${esc(b.shelf)}</td>
             <td>${b.year || ''}</td>
             <td>${esc(b.country === 'Ukjent' ? '' : b.country)}</td>
-            <td>${b.isRead ? 'Lest' : esc(b.readStatus || 'Ulest')}</td>
+            <td>${isReadingNow(b) ? (b.isRead ? 'Leser nå (lest før)' : 'Leser nå') : (isPausedReading(b) ? (b.isRead ? 'På pause (lest før)' : 'På pause') : (b.isRead ? `Lest${b.readCount && b.readCount > 1 ? ` (${b.readCount}×)` : ''}` : esc(b.readStatus || 'Ulest')))}</td>
             <td>${b.rating ? formatStars(b.rating) : ''}</td>
           </tr>`).join('')}
         </tbody>
@@ -1178,7 +1188,9 @@ function renderCleanupQueue() {
    ===================================================================== */
 async function startReading(book) {
   const patch = { readStatus: 'Leser nå' };
-  if (!book.dateStarted) patch.dateStarted = getTodayOsloISO();
+  if ((book.isRead && !isPausedReading(book) && !isReadingNow(book)) || !book.dateStarted) {
+    patch.dateStarted = getTodayOsloISO();
+  }
   if (book.onReadingTable) {
     patch.onReadingTable = false;
     if (store.getActiveProfile() === 'moumi' && /^lesebord\b/i.test(book.rawLoanOrTable || '')) {
@@ -1186,6 +1198,16 @@ async function startReading(book) {
     }
   }
   return store.patchBook(book.nr, patch, book.originalTitle || book.editionTitle, null, { queueOffline: true });
+}
+
+async function cancelReread(book) {
+  return store.patchBook(
+    book.nr,
+    { readStatus: 'Lest', dateStarted: '' },
+    book.originalTitle || book.editionTitle,
+    null,
+    { queueOffline: true }
+  );
 }
 
 async function toggleReadingTable(book) {
@@ -1252,7 +1274,10 @@ function renderDrawer(book) {
     ${showOrig ? `<p class="muted" style="margin-top:4px;font-style:italic">Originaltittel: ${esc(book.originalTitle)}</p>` : ''}
     <p style="margin-top:8px;font-weight:600">${esc(book.author || book.authorSorted || 'Ukjent forfatter')}</p>
     <div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap">
-      <span class="status-tag ${book.isRead ? 'status-tag--read' : 'status-tag--reading'}">${book.isRead ? 'Lest' : esc(book.readStatus || 'Ulest')}</span>
+      ${isRereading(book)
+        ? `<span class="status-tag status-tag--reading">${esc(book.readStatus)} (gjenlesing)</span>
+           <span class="status-tag status-tag--read">Lest tidligere${book.readCount && book.readCount > 1 ? ` (${book.readCount}×)` : ''}</span>`
+        : `<span class="status-tag ${book.isRead ? 'status-tag--read' : 'status-tag--reading'}">${book.isRead ? `Lest${book.readCount && book.readCount > 1 ? ` (${book.readCount}×)` : ''}` : esc(book.readStatus || 'Ulest')}</span>`}
       ${book.rating ? `<span class="status-tag" style="color:var(--gold)">${formatStars(book.rating)}</span>` : ''}
       ${book.onReadingTable ? '<span class="status-tag status-tag--reading">På Lesebordet</span>' : ''}
       ${isGivenAway(book) ? '<span class="status-tag status-tag--given">Gitt bort</span>' : ''}
@@ -1268,9 +1293,11 @@ function renderDrawer(book) {
   const canLoan = (lowOwner === 'egen' || lowOwner === 'utlånt') && book.isPhysicalFormat;
   const lowStatus = (book.readStatus || '').toLowerCase();
   actions.innerHTML = `
-    ${!book.isRead && lowStatus !== 'leser nå' ? `<button class="btn btn--primary" data-a="start">${lowStatus === 'på pause' ? 'Fortsett lesing' : 'Start lesing'}</button>` : ''}
-    <button class="btn btn--primary" data-a="finish">${book.isRead ? 'Logg gjenlesing ✓' : 'Ferdiglest ✓'}</button>
+    ${!isReadingNow(book) ? `<button class="btn btn--primary" data-a="start">${isPausedReading(book) ? 'Fortsett lesing' : (book.isRead ? 'Les på nytt' : 'Start lesing')}</button>` : ''}
+    ${isReadingNow(book) ? '<button class="btn btn--secondary" data-a="pause">Sett på pause</button>' : ''}
+    <button class="btn btn--primary" data-a="finish">${isRereading(book) ? 'Ferdig gjenlest ✓' : (book.isRead ? 'Logg gjenlesing ✓' : 'Ferdiglest ✓')}</button>
     ${!isGivenAway(book) ? `<button class="btn btn--secondary" data-a="table">${book.onReadingTable ? 'Ta av bordet' : '+ Lesebord'}</button>` : ''}
+    ${isRereading(book) ? '<button class="btn btn--ghost" data-a="cancel-reread">Avbryt gjenlesing</button>' : ''}
     ${!book.isRead && lowStatus !== 'ikke lest ferdig (dnf)' ? '<button class="btn btn--ghost" data-a="dnf">DNF</button>' : ''}
     ${canLoan ? `<button class="btn btn--ghost" data-a="loan">${lowOwner === 'utlånt' ? 'Levert tilbake ✓' : 'Lån ut…'}</button>` : ''}
     ${lowOwner === 'utlånt' ? '<button class="btn btn--ghost" data-a="edit-loan">Endre lån</button>' : ''}
@@ -1279,8 +1306,12 @@ function renderDrawer(book) {
     <button class="btn btn--ghost" data-a="remove" style="color:var(--terra)">Gi bort / Slett…</button>
   `;
   actions.querySelector('[data-a="start"]')?.addEventListener('click', () => startReading(book));
+  actions.querySelector('[data-a="pause"]')?.addEventListener('click', () => {
+    store.patchBook(book.nr, { readStatus: 'På pause' }, book.originalTitle || book.editionTitle, null, { queueOffline: true });
+  });
   actions.querySelector('[data-a="finish"]').addEventListener('click', () => openFinishModal(book));
   actions.querySelector('[data-a="table"]')?.addEventListener('click', () => toggleReadingTable(book));
+  actions.querySelector('[data-a="cancel-reread"]')?.addEventListener('click', () => cancelReread(book));
   actions.querySelector('[data-a="dnf"]')?.addEventListener('click', () => {
     store.patchBook(book.nr, { readStatus: 'Ikke lest ferdig (DNF)' }, book.originalTitle || book.editionTitle, null, { queueOffline: true });
   });
@@ -1300,9 +1331,10 @@ function renderDrawer(book) {
     const pName = PROFILES[book.partnerProfile]?.fullName || 'Samboer';
     const p = book.partner;
     const parts = [];
-    if (p.isRead) parts.push(`Lest${p.dateRead ? ` (${p.dateRead})` : ''}`);
-    else if (p.readStatus) parts.push(p.readStatus);
-    else parts.push('Ulest');
+    if (isReadingNow(p) || isPausedReading(p)) parts.push(p.readStatus);
+    if (p.isRead) parts.push(`Lest${p.readCount && p.readCount > 1 ? ` (${p.readCount}×)` : ''}${p.dateRead ? ` (${p.dateRead})` : ''}`);
+    else if (p.readStatus && !isReadingNow(p) && !isPausedReading(p)) parts.push(p.readStatus);
+    if (!parts.length) parts.push('Ulest');
     if (p.rating) parts.push(formatStars(p.rating));
     if (p.onReadingTable) parts.push('På lesebordet');
     wrap.insertAdjacentHTML(
@@ -1384,7 +1416,7 @@ function openFinishModal(book) {
   let selectedTempo = initTempo || '';
   const allMoods = [...new Set([...PRESET_MOODS, ...initMoods])];
 
-  openModal(`Ferdiglest: ${getDisplayTitle(book)}`, (body) => {
+  openModal(`${book.isRead ? 'Ferdig gjenlest' : 'Ferdiglest'}: ${getDisplayTitle(book)}`, (body) => {
     body.innerHTML = `
       <form id="finish-form" class="form-grid">
         <div class="span-2">
@@ -1471,6 +1503,7 @@ function openFinishModal(book) {
       submitBtn.textContent = 'Lagrer…';
 
       const chosenDate = noDateChk.checked ? '' : (dateInput.value || getTodayOsloISO());
+      const preservedDate = noDateChk.checked && book.isRead && book.dateRead ? book.dateRead : chosenDate;
       const newRating = Number(rInput.value);
       const customTags = body.querySelector('[name="extraTags"]').value
         .split(',').map((s) => s.trim()).filter(Boolean);
@@ -1492,7 +1525,7 @@ function openFinishModal(book) {
       const dirty = {
         isRead: true,
         readStatus: 'Lest',
-        dateRead: chosenDate,
+        dateRead: preservedDate,
         dateStarted: '',
       };
       const expectedValues = {};
@@ -1755,16 +1788,36 @@ function openEditModal(book) {
     form.className = 'form-grid';
     form.innerHTML =
       `<h4 class="form-section-title span-2">Personlig lesing (${esc(PROFILES[activeProfile].fullName)})</h4>` +
+      `<label class="check-inline span-2"><input type="checkbox" name="isRead" ${book.isRead ? 'checked' : ''} />Har lest boka tidligere (kan kombineres med «Leser nå» eller «På pause» ved gjenlesing)</label>` +
       personalFields.map(renderField).join('') +
       `<h4 class="form-section-title span-2">Felles bokinformasjon (deles av Moumi &amp; Boubi)</h4>` +
       sharedFields.map(renderField).join('') +
       `<div class="span-2 form-actions"><button type="button" class="btn btn--ghost" id="btn-cancel-edit">Avbryt</button><button type="submit" class="btn btn--primary" id="btn-submit-edit">Lagre endringer</button></div>`;
+
+    const isReadInput = form.querySelector('input[name="isRead"]');
+    const statusSelect = form.querySelector('select[name="readStatus"]');
+    if (isReadInput && statusSelect) {
+      statusSelect.addEventListener('change', () => {
+        const v = statusSelect.value;
+        if (v === 'Lest') isReadInput.checked = true;
+        else if (v === 'Ulest' || v === '') isReadInput.checked = false;
+      });
+      isReadInput.addEventListener('change', () => {
+        if (!isReadInput.checked && statusSelect.value === 'Lest') {
+          statusSelect.value = '';
+        }
+      });
+    }
 
     form.querySelector('#btn-cancel-edit').addEventListener('click', () => closeModal());
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const dirty = {};
       const expectedValues = {};
+      if (isReadInput && isReadInput.checked !== Boolean(book.isRead)) {
+        dirty.isRead = isReadInput.checked;
+        expectedValues.isRead = Boolean(book.isRead);
+      }
       for (const [k, , type] of editable) {
         const rawNew = form.querySelector(`[name="${k}"]`).value.trim();
         const prev = book[k] === null || book[k] === undefined ? '' : String(book[k]).trim();
@@ -1777,9 +1830,6 @@ function openEditModal(book) {
         closeModal();
         showToast('Ingen endringer å lagre.', 'info');
         return;
-      }
-      if (Object.prototype.hasOwnProperty.call(dirty, 'readStatus')) {
-        dirty.isRead = dirty.readStatus === 'Lest';
       }
 
       const submitBtn = form.querySelector('#btn-submit-edit');
