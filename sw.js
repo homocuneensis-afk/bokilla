@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'bokilla-shell-v6';
+const CACHE_VERSION = 'bokilla-shell-v7';
 const RUNTIME_CACHE = 'bokilla-cdn-v1';
 
 const SHELL_FILES = [

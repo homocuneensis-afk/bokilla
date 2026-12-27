@@ -2206,7 +2206,7 @@ async function boot() {
         onClick: () => { reloading = true; window.location.reload(); },
       });
     });
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
   }
 
   await store.init();
