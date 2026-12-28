@@ -1142,6 +1142,23 @@ def main() -> None:
 
     cache = load_cache(args.cache)
     headers, rows = read_sheet_rows(args.input)
+    if (headers[22].strip() if len(headers) > 22 else "") != "Utgavetittel":
+        raise SystemExit(
+            "ABORT: Kolonne W (indeks 22) i --input er ikke 'Utgavetittel'. "
+            "Etter 1B er D og W byttet om; enrich_catalog.py ville overskrevet Originaltittel i kolonne W."
+        )
+    if args.live_csv:
+        import csv as _csv
+        with open(args.live_csv, "r", encoding="utf-8-sig") as lfp:
+            _pre_live = list(_csv.reader(lfp))
+        if not _pre_live:
+            raise SystemExit(f"ABORT: --live-csv ({args.live_csv}) er tom.")
+        _live_headers = [h.strip() for h in _pre_live[0]]
+        if (_live_headers[22] if len(_live_headers) > 22 else "") != "Utgavetittel":
+            raise SystemExit(
+                "ABORT: Kolonne W (indeks 22) i --live-csv er ikke 'Utgavetittel'. "
+                "Etter 1B er D og W byttet om."
+            )
     if args.limit > 0:
         rows = rows[:args.limit]
     print(f"[Load] Read {len(rows)} rows from {args.input}")
@@ -1203,7 +1220,7 @@ def main() -> None:
     last_row = rows[-1]["_sheet_row"]
     if args.live_csv:
         import csv as _csv
-        with open(args.live_csv, "r", encoding="utf-8") as lfp:
+        with open(args.live_csv, "r", encoding="utf-8-sig") as lfp:
             live_reader = list(_csv.reader(lfp))
         nr_idx = [h.strip() for h in live_reader[0]].index("Nr.")
         res_by_nr = {str(r["Nr."]).strip(): book_results[r["_sheet_row"]] for r in rows}

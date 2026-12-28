@@ -7,7 +7,7 @@
  * Layer 3: User 4-5* taste DNA boost from reading history
  */
 
-import { isSuggestionEligible } from './normalize.js?v=11';
+import { isSuggestionEligible } from './normalize.js?v=12';
 
 export const SEASONS = ['Vår', 'Sommer', 'Høst', 'Vinter'];
 

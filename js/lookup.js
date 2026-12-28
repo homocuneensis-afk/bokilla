@@ -4,7 +4,7 @@
  * and mobile camera ISBN barcode scanner (BarcodeDetector primary + SRI html5-qrcode fallback).
  */
 
-import { getDisplayTitle, normalizeIsbn, isValidIsbn, isbnTo13 } from './normalize.js?v=11';
+import { getDisplayTitle, normalizeIsbn, isValidIsbn, isbnTo13 } from './normalize.js?v=12';
 
 const HTML5_QRCODE_URL = 'https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js';
 const HTML5_QRCODE_SRI = 'sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+';
@@ -169,7 +169,7 @@ export async function searchBooksOnline(rawQuery) {
     results.push({
       source: 'Nasjonalbiblioteket',
       editionTitle: title,
-      originalTitle: title,
+      originalTitle: '',
       author,
       authorSorted: rawCreators[0] ? toSortedAuthor(rawCreators[0]) : '',
       publisher: (m.originInfo?.publisher || '').replace(/[,.]+$/, ''),
@@ -189,7 +189,7 @@ export async function searchBooksOnline(rawQuery) {
     results.push({
       source: 'Open Library',
       editionTitle: b.title || '',
-      originalTitle: b.title || '',
+      originalTitle: '',
       author,
       authorSorted: toSortedAuthor(author),
       publisher: b.publishers?.[0]?.name || '',
@@ -207,7 +207,7 @@ export async function searchBooksOnline(rawQuery) {
       results.push({
         source: 'Open Library',
         editionTitle: d.title || '',
-        originalTitle: d.title || '',
+        originalTitle: '',
         author,
         authorSorted: toSortedAuthor(author),
         publisher: (d.publisher || [])[0] || '',
@@ -232,7 +232,7 @@ export async function searchBooksOnline(rawQuery) {
     results.push({
       source: 'Google Books',
       editionTitle: vi.title || '',
-      originalTitle: vi.title || '',
+      originalTitle: '',
       author,
       authorSorted: toSortedAuthor(author),
       publisher: vi.publisher || '',

@@ -4,7 +4,9 @@
  */
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -39,8 +41,8 @@ import { Store, diffCatalogCount, isValidAppsScriptUrl, encodeConnectHash, decod
 import { computeInsights, computeExpedition, computeHouseholdComparison, filterByScope, getCleanupItems, pickTonightBooks, detectColumnMisalignment } from '../js/insights.js';
 import { getVibeRecommendations, MOOD_TO_VIBE, TEMPO_TO_VIBE, profileBookVibe } from '../js/vibes.js';
 import { buildWheelCandidates } from '../js/wheel.js';
-import { createClothCoverSVG } from '../js/covers.js';
-import { uninvertAuthorName, findDuplicates } from '../js/lookup.js';
+import { createClothCoverSVG, getPaletteForBook } from '../js/covers.js';
+import { uninvertAuthorName, findDuplicates, searchBooksOnline } from '../js/lookup.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const previewPath = path.resolve(__dirname, '../data/local-preview.json');
@@ -590,7 +592,11 @@ if (fs.existsSync(previewPath)) {
     assert.equal(byNr.get(500)?.editionTitle, 'Essays. Første bok');
     assert.equal(byNr.get(432)?.country, 'Polen');
     assert.equal(byNr.get(432)?.originalLanguage, 'Polsk');
-    const kraus = catalog.find((b) => b.originalTitle === 'I Love Dick');
+    assert.equal(byNr.get(260)?.editionTitle, 'Mesteren og Margarita');
+    assert.equal(byNr.get(133)?.editionTitle, 'Til fyret');
+    assert.equal(byNr.get(404)?.originalLanguage, 'Ungarsk');
+    assert.equal(byNr.get(165)?.originalLanguage, 'Tysk');
+    const kraus = catalog.find((b) => (b.editionTitle || b.originalTitle) === 'I Love Dick');
     assert.equal(kraus?.gender, 'Kvinne');
     assert.equal(kraus?.country, 'USA');
     const ishiguro = catalog.find((b) => b.authorSorted === 'Ishiguro, Kazuo');
@@ -787,6 +793,107 @@ await test('R1.9: Outbox caps at 100 with error notify, and storage failure retu
   assert.equal(failStore.books[0].notes, '');
   assert.ok(failEvents.some((e) => e.type === 'error'));
   if (prevOnline) Object.defineProperty(globalThis, 'navigator', prevOnline);
+});
+
+await test('R2.4: Optional originalTitle in getCleanupItems, searchBooksOnline, and covers palette hash', async () => {
+  const sample = normalizeCatalog([
+    { 'Nr.': 1, 'Utgavetittel': 'Ny utgave', 'Originaltittel': '', 'Forfatter / Redaktør': 'Ola Nordmann', 'Eierstatus': 'Egen', 'Språk (utgave)': 'Norsk' },
+    { 'Nr.': 2, 'Utgavetittel': '', 'Originaltittel': '', 'Forfatter / Redaktør': 'Ola Nordmann', 'Eierstatus': 'Egen', 'Språk (utgave)': 'Norsk' },
+  ], 'moumi');
+  const cleanup = getCleanupItems(sample);
+  assert.equal(cleanup.some((it) => it.book.nr === 1 && it.reasons.includes('incomplete')), false, 'editionTitle alone must not trigger incomplete');
+  assert.equal(cleanup.some((it) => it.book.nr === 2 && it.reasons.includes('incomplete')), true, 'both titles empty must trigger incomplete');
+
+  const palA = getPaletteForBook({ editionTitle: 'Alpha Novel', originalTitle: '', author: 'X', genre: 'Roman' });
+  const palB = getPaletteForBook({ editionTitle: 'Alpha Novel', originalTitle: 'Alpha Novel', author: 'X', genre: 'Roman' });
+  assert.equal(palA.bg, palB.bg, 'getPaletteForBook must hash display title when originalTitle is empty');
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('api.nb.no')) {
+      const isIsbnQuery = u.includes('9780141036144');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          _embedded: {
+            items: isIsbnQuery
+              ? []
+              : [{ metadata: { title: 'NB Bok', creators: ['Nordmann, Ola'], languages: ['nob'], originInfo: { publisher: 'Pax', issued: '2024' } } }],
+          },
+        }),
+      };
+    }
+    if (u.includes('openlibrary.org/search.json')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          docs: [{ title: 'OL Search Bok', author_name: ['Jane Doe'], first_publish_year: 2020, language: ['eng'] }],
+        }),
+      };
+    }
+    if (u.includes('openlibrary.org/api/books')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          'ISBN:9780141036144': { title: 'OL ISBN Bok', authors: [{ name: 'George Orwell' }], publish_date: '2008' },
+        }),
+      };
+    }
+    if (u.includes('googleapis.com/books')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          items: [{ volumeInfo: { title: 'GB Bok', authors: ['Ada Lovelace'], language: 'en', publishedDate: '2021' } }],
+        }),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  try {
+    const textHits = await searchBooksOnline('test bok');
+    assert.ok(textHits.length >= 3, 'Should return NB + OL Search + GB hits');
+    for (const h of textHits) {
+      assert.equal(h.originalTitle, '', `Hit from ${h.source} must leave originalTitle empty`);
+      assert.ok(h.editionTitle, `Hit from ${h.source} must have editionTitle`);
+    }
+    const isbnHits = await searchBooksOnline('9780141036144');
+    assert.ok(isbnHits.some((h) => h.source === 'Open Library'), 'Should include Open Library ISBN hit');
+    for (const h of isbnHits) {
+      assert.equal(h.originalTitle, '', `ISBN hit from ${h.source} must leave originalTitle empty`);
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+await test('R2.5: enrich_catalog.py aborts fast when W1 is not Utgavetittel (post-1B guard)', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bokilla-r25-'));
+  const tmpXlsx = path.join(tmpDir, 'post1b.xlsx');
+  try {
+    const makeXlsx = spawnSync('python', [
+      '-c',
+      `import openpyxl, sys; wb=openpyxl.Workbook(); ws=wb.active; ws.title='Bokkatalog'; hdrs=['H']*39; hdrs[0]='Nr.'; hdrs[3]='Utgavetittel'; hdrs[22]='Originaltittel'; ws.append(hdrs); ws.append([1]+[None]*38); wb.save(sys.argv[1])`,
+      tmpXlsx,
+    ], { encoding: 'utf8' });
+    assert.equal(makeXlsx.status, 0, `Failed to build temp xlsx: ${makeXlsx.stderr}`);
+
+    const res = spawnSync('python', [
+      path.resolve(__dirname, 'enrich_catalog.py'),
+      '--input', tmpXlsx,
+      '--cache', path.join(tmpDir, 'cache.json'),
+      '--batch-out', path.join(tmpDir, 'batch.json'),
+      '--preview-out', path.join(tmpDir, 'preview.json'),
+    ], { encoding: 'utf8' });
+    assert.notEqual(res.status, 0, 'enrich_catalog.py must abort on post-1B headers');
+    assert.match(`${res.stdout}\n${res.stderr}`, /Utgavetittel|1B/i, 'Error message should explain 1B / Utgavetittel guard');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 console.log(`\nALL ${passed} TESTS PASSED.`);

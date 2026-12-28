@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/styles.css?v=11" />
+  <link rel="stylesheet" href="./css/styles.css?v=12" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" integrity="sha384-vsrfeLOOY6KuIYKDlmVH5UiBmgIdB1oEf7p01YgWHuqmOHfZr374+odEv96n9tNC" crossorigin="anonymous" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" integrity="sha384-lQXOAyZwHXE55JFyrOMB7nY2Wv+m5ZWNtJcHrd1rceRQXAYNLak8ukN5TjBTcIwz" crossorigin="anonymous" defer></script>
 </head>
@@ -81,7 +81,7 @@
 
         <div class="quick-search">
           <span class="quick-search__ico">⌕</span>
-          <input id="global-search" type="search" placeholder="Søk tittel, originaltittel, forfatter, hylle… (/)" autocomplete="off" />
+          <input id="global-search" type="search" placeholder="Søk tittel, forfatter, hylle… (/)" autocomplete="off" />
         </div>
 
         <div class="topbar__controls">
@@ -526,8 +526,8 @@
 
           <form id="add-book-form" class="book-form">
             <div class="form-grid">
-              <label>Utgavetittel *<input name="editionTitle" required /></label>
-              <label>Originaltittel<input name="originalTitle" /></label>
+              <label>Tittel *<input name="editionTitle" required /></label>
+              <label>Originaltittel (valgfritt, ved oversettelse)<input name="originalTitle" /></label>
               <label>Forfatter / Redaktør *<input name="author" required /></label>
               <label>Forfatter (Etternavn, Fornavn)<input name="authorSorted" /></label>
               <label>Hylle / Plassering<input name="shelf" list="shelf-datalist" /></label>
@@ -623,6 +623,6 @@
   <!-- Toast Stack -->
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
-  <script type="module" src="./js/app.js?v=11"></script>
+  <script type="module" src="./js/app.js?v=12"></script>
 </body>
 </html>

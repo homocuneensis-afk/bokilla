@@ -23,9 +23,9 @@ import {
   PRESET_TEMPOS,
   bookToRawRow,
   buildExpectedRaw,
-} from './normalize.js?v=11';
-import { createCoverElement } from './covers.js?v=11';
-import { Store, isValidAppsScriptUrl, encodeConnectHash } from './sync.js?v=11';
+} from './normalize.js?v=12';
+import { createCoverElement } from './covers.js?v=12';
+import { Store, isValidAppsScriptUrl, encodeConnectHash } from './sync.js?v=12';
 import {
   computeInsights,
   computeExpedition,
@@ -33,18 +33,18 @@ import {
   pickTonightBooks,
   getCleanupItems,
   detectColumnMisalignment,
-} from './insights.js?v=11';
-import { renderInsightsVisuals, renderHouseholdComparisonPanel } from './charts.js?v=11';
+} from './insights.js?v=12';
+import { renderInsightsVisuals, renderHouseholdComparisonPanel } from './charts.js?v=12';
 import {
   searchBooksOnline,
   lookupAuthorWikidata,
   findDuplicates,
   startBarcodeScanner,
-} from './lookup.js?v=11';
-import { getCurrentSeason, getVibeRecommendations } from './vibes.js?v=11';
-import { BookWheel, buildWheelCandidates } from './wheel.js?v=11';
+} from './lookup.js?v=12';
+import { getCurrentSeason, getVibeRecommendations } from './vibes.js?v=12';
+import { BookWheel, buildWheelCandidates } from './wheel.js?v=12';
 
-const APP_VERSION = 'v3.3 (build 11)';
+const APP_VERSION = 'v3.3 (build 12)';
 const HEALED_KEY = `bokilla_healed_${APP_VERSION}`;
 
 const VIEW_TITLES = {
@@ -473,11 +473,11 @@ function renderSalon() {
         body.querySelector('.reading-now-card__title').addEventListener('click', () => openDrawer(b.nr));
         body.querySelector('[data-action="finish"]').addEventListener('click', () => openFinishModal(b));
         body.querySelector('[data-action="pause"]').addEventListener('click', async () => {
-          await store.patchBook(b.nr, { readStatus: 'På pause' }, b.originalTitle || b.editionTitle, null, { queueOffline: true });
+          await store.patchBook(b.nr, { readStatus: 'På pause' }, b.editionTitle || b.originalTitle, null, { queueOffline: true });
         });
         body.querySelector('[data-action="cancel-reread"]')?.addEventListener('click', () => cancelReread(b));
         body.querySelector('[data-action="dnf"]')?.addEventListener('click', async () => {
-          await store.patchBook(b.nr, { readStatus: 'Ikke lest ferdig (DNF)' }, b.originalTitle || b.editionTitle, null, { queueOffline: true });
+          await store.patchBook(b.nr, { readStatus: 'Ikke lest ferdig (DNF)' }, b.editionTitle || b.originalTitle, null, { queueOffline: true });
         });
         card.appendChild(body);
         rnList.appendChild(card);
@@ -503,7 +503,7 @@ function renderSalon() {
         body.querySelector('[data-action="resume"]').addEventListener('click', () => startReading(b));
         body.querySelector('[data-action="cancel-reread"]')?.addEventListener('click', () => cancelReread(b));
         body.querySelector('[data-action="dnf"]')?.addEventListener('click', async () => {
-          await store.patchBook(b.nr, { readStatus: 'Ikke lest ferdig (DNF)' }, b.originalTitle || b.editionTitle, null, { queueOffline: true });
+          await store.patchBook(b.nr, { readStatus: 'Ikke lest ferdig (DNF)' }, b.editionTitle || b.originalTitle, null, { queueOffline: true });
         });
         card.appendChild(body);
         rnList.appendChild(card);
@@ -981,7 +981,28 @@ function getFilteredLibraryBooks() {
   return list;
 }
 
-function createBookCard(book, { extraButton = null } = {}) {
+const EXCLUDED_DUP_OWNERS = new Set(['gitt bort', 'returnert / fjernet', 'ønskeliste']);
+
+function getDuplicateWorkKey(book) {
+  const lowOwner = String(book.ownerStatus || '').trim().toLowerCase();
+  if (EXCLUDED_DUP_OWNERS.has(lowOwner)) return '';
+  const normAuthor = String(book.authorSorted || book.author || '').trim().toLowerCase();
+  const normTitle = String(book.originalTitle || book.editionTitle || '').trim().toLowerCase();
+  if (!normAuthor || normAuthor === 'ukjent' || !normTitle || normTitle === 'ukjent') return '';
+  return `${normAuthor}|${normTitle}`;
+}
+
+function buildDuplicateWorkCounts(books) {
+  const counts = new Map();
+  for (const b of books || []) {
+    const key = getDuplicateWorkKey(b);
+    if (!key) continue;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return counts;
+}
+
+function createBookCard(book, { extraButton = null, dupCounts = null } = {}) {
   const card = document.createElement('article');
   card.className = 'book-card';
   card.tabIndex = 0;
@@ -1032,6 +1053,17 @@ function createBookCard(book, { extraButton = null } = {}) {
       pTag.className = 'partner-tag';
       pTag.textContent = `${pShort}: ✓${book.partner.rating ? ` ${formatStars(book.partner.rating)}` : ''}`;
       card.appendChild(pTag);
+    }
+  }
+
+  if (dupCounts) {
+    const dupKey = getDuplicateWorkKey(book);
+    const edLang = String(book.editionLanguage || '').trim();
+    if (dupKey && (dupCounts.get(dupKey) || 0) >= 2 && edLang && edLang.toLowerCase() !== 'ukjent') {
+      const langTag = document.createElement('span');
+      langTag.className = 'partner-tag';
+      langTag.textContent = edLang;
+      card.appendChild(langTag);
     }
   }
 
@@ -1114,6 +1146,7 @@ function renderLibrary() {
 
   renderActiveFilterChips();
   const list = getFilteredLibraryBooks();
+  const dupCounts = buildDuplicateWorkCounts(store.books);
   const meta = document.getElementById('library-result-meta');
   if (meta) meta.textContent = `Viser ${Math.min(list.length, state.libMode === 'gallery' ? state.libraryLimit : list.length)} av ${list.length} treff (${store.books.length} totalt)`;
 
@@ -1130,8 +1163,8 @@ function renderLibrary() {
     const grid = document.createElement('div');
     grid.className = 'gallery-grid';
     const cardOpts = state.libTab === 'loaned'
-      ? (b) => ({ extraButton: { label: 'Levert tilbake ✓', onClick: () => markLoanReturned(b) } })
-      : () => ({});
+      ? (b) => ({ dupCounts, extraButton: { label: 'Levert tilbake ✓', onClick: () => markLoanReturned(b) } })
+      : () => ({ dupCounts });
     for (const b of list.slice(0, state.libraryLimit)) grid.appendChild(createBookCard(b, cardOpts(b)));
     container.appendChild(grid);
     if (list.length > state.libraryLimit) {
@@ -1159,7 +1192,7 @@ function renderLibrary() {
       sec.innerHTML = `<h4 class="shelf-group__title"><span>${esc(shelf)}</span><span class="muted">${readCnt}/${items.length} lest</span></h4>`;
       const grid = document.createElement('div');
       grid.className = 'gallery-grid';
-      for (const b of items) grid.appendChild(createBookCard(b));
+      for (const b of items) grid.appendChild(createBookCard(b, { dupCounts }));
       sec.appendChild(grid);
       container.appendChild(sec);
     }
@@ -1239,7 +1272,7 @@ function renderCleanupQueue() {
         <button type="button" class="btn btn--ghost btn--sm" data-c="delete" style="color:var(--terra)">Slett rad</button>
       </div>
     `;
-    const expTitle = book.originalTitle || book.editionTitle;
+    const expTitle = book.editionTitle || book.originalTitle;
     row.querySelector('[data-c="own"]')?.addEventListener('click', () => store.patchBook(book.nr, { ownerStatus: 'Egen' }, expTitle));
     row.querySelector('[data-c="borrowed"]')?.addEventListener('click', () => store.patchBook(book.nr, { ownerStatus: 'Lånt / Digitalt' }, expTitle));
     row.querySelector('[data-c="given"]')?.addEventListener('click', () => store.patchBook(book.nr, { ownerStatus: 'Gitt bort' }, expTitle));
@@ -1263,14 +1296,14 @@ async function startReading(book) {
       patch.rawLoanOrTable = '';
     }
   }
-  return store.patchBook(book.nr, patch, book.originalTitle || book.editionTitle, null, { queueOffline: true });
+  return store.patchBook(book.nr, patch, book.editionTitle || book.originalTitle, null, { queueOffline: true });
 }
 
 async function cancelReread(book) {
   return store.patchBook(
     book.nr,
     { readStatus: 'Lest', dateStarted: '' },
-    book.originalTitle || book.editionTitle,
+    book.editionTitle || book.originalTitle,
     null,
     { queueOffline: true }
   );
@@ -1282,7 +1315,7 @@ async function toggleReadingTable(book) {
   if (!nextVal && store.getActiveProfile() === 'moumi' && /^lesebord\b/i.test(book.rawLoanOrTable || '')) {
     patch.rawLoanOrTable = '';
   }
-  return store.patchBook(book.nr, patch, book.originalTitle || book.editionTitle, null, { queueOffline: true });
+  return store.patchBook(book.nr, patch, book.editionTitle || book.originalTitle, null, { queueOffline: true });
 }
 
 function updateBodyModalLock() {
@@ -1380,13 +1413,13 @@ function renderDrawer(book) {
   `;
   actions.querySelector('[data-a="start"]')?.addEventListener('click', () => startReading(book));
   actions.querySelector('[data-a="pause"]')?.addEventListener('click', () => {
-    store.patchBook(book.nr, { readStatus: 'På pause' }, book.originalTitle || book.editionTitle, null, { queueOffline: true });
+    store.patchBook(book.nr, { readStatus: 'På pause' }, book.editionTitle || book.originalTitle, null, { queueOffline: true });
   });
   actions.querySelector('[data-a="finish"]').addEventListener('click', () => openFinishModal(book));
   actions.querySelector('[data-a="table"]')?.addEventListener('click', () => toggleReadingTable(book));
   actions.querySelector('[data-a="cancel-reread"]')?.addEventListener('click', () => cancelReread(book));
   actions.querySelector('[data-a="dnf"]')?.addEventListener('click', () => {
-    store.patchBook(book.nr, { readStatus: 'Ikke lest ferdig (DNF)' }, book.originalTitle || book.editionTitle, null, { queueOffline: true });
+    store.patchBook(book.nr, { readStatus: 'Ikke lest ferdig (DNF)' }, book.editionTitle || book.originalTitle, null, { queueOffline: true });
   });
   actions.querySelector('[data-a="loan"]')?.addEventListener('click', () => {
     if (lowOwner === 'utlånt') markLoanReturned(book);
@@ -1394,7 +1427,7 @@ function renderDrawer(book) {
   });
   actions.querySelector('[data-a="edit-loan"]')?.addEventListener('click', () => openLoanModal(book, true));
   actions.querySelector('[data-a="restore-shelf"]')?.addEventListener('click', () => {
-    store.patchBook(book.nr, { ownerStatus: 'Egen' }, book.originalTitle || book.editionTitle);
+    store.patchBook(book.nr, { ownerStatus: 'Egen' }, book.editionTitle || book.originalTitle);
   });
   actions.querySelector('[data-a="edit"]').addEventListener('click', () => openEditModal(book));
   actions.querySelector('[data-a="remove"]').addEventListener('click', () => openRemoveBookModal(book));
@@ -1622,7 +1655,7 @@ function openFinishModal(book) {
       const res = await store.patchBook(
         book.nr,
         dirty,
-        book.originalTitle || book.editionTitle,
+        book.editionTitle || book.originalTitle,
         { finishTransition: true, startDate: book.dateStarted || '', endDate: chosenDate, explicitReread: Boolean(book.isRead) },
         Object.keys(expectedRaw).length ? { expectedRaw } : {}
       );
@@ -1630,7 +1663,7 @@ function openFinishModal(book) {
         closeModal();
         showToast(`«${getDisplayTitle(book)}» markert som lest!`, 'success', {
           label: 'Angre',
-          onClick: () => store.patchBook(res.newNr ?? book.nr, prevSnapshot, book.originalTitle || book.editionTitle),
+          onClick: () => store.patchBook(res.newNr ?? book.nr, prevSnapshot, book.editionTitle || book.originalTitle),
         });
       } else {
         submitBtn.disabled = false;
@@ -1648,7 +1681,7 @@ async function markLoanReturned(book) {
   const res = await store.patchBook(
     book.nr,
     patch,
-    book.originalTitle || book.editionTitle,
+    book.editionTitle || book.originalTitle,
     null,
     { expectedRaw: buildExpectedRaw(book, ['ownerStatus', 'loanRaw'], store.getActiveProfile()) }
   );
@@ -1658,7 +1691,7 @@ async function markLoanReturned(book) {
       onClick: () => {
         const undo = { ownerStatus: 'Utlånt', loanRaw: prevLoan };
         if (prevLegacy !== null) undo.rawLoanOrTable = prevLegacy;
-        store.patchBook(book.nr, undo, book.originalTitle || book.editionTitle);
+        store.patchBook(book.nr, undo, book.editionTitle || book.originalTitle);
       },
     });
   }
@@ -1693,7 +1726,7 @@ function openLoanModal(book, editExisting = false) {
       const res = await store.patchBook(
         book.nr,
         { ownerStatus: 'Utlånt', loanRaw: formatLoanString(name, d, note) },
-        book.originalTitle || book.editionTitle,
+        book.editionTitle || book.originalTitle,
         null,
         { expectedRaw: buildExpectedRaw(book, ['ownerStatus', 'loanRaw'], store.getActiveProfile()) }
       );
@@ -1710,7 +1743,7 @@ function openRemoveBookModal(book) {
   const m = book.readers?.moumi;
   const bb = book.readers?.boubi;
   const hasHistory = Boolean(m?.isRead || bb?.isRead || m?.rating || bb?.rating || m?.readingNote || bb?.readingNote);
-  const expTitle = book.originalTitle || book.editionTitle;
+  const expTitle = book.editionTitle || book.originalTitle;
 
   openModal(`Gi bort eller slett: ${getDisplayTitle(book)}`, (body) => {
     body.innerHTML = `
@@ -1829,8 +1862,8 @@ function openEditModal(book) {
   ];
 
   const sharedFields = [
-    ['editionTitle', 'Utgavetittel', 'text'],
-    ['originalTitle', 'Originaltittel', 'text'],
+    ['editionTitle', 'Tittel (på utgaven)', 'text'],
+    ['originalTitle', 'Originaltittel (valgfritt, ved oversettelse)', 'text'],
     ['author', 'Forfatter / Redaktør', 'text'],
     ['authorSorted', 'Forfatter (Etternavn, Fornavn)', 'text'],
     ['shelf', 'Hylle / Plassering', 'text', 'shelf-datalist'],
@@ -1921,7 +1954,7 @@ function openEditModal(book) {
       submitBtn.textContent = 'Lagrer…';
 
       const expectedRaw = buildExpectedRaw(book, Object.keys(dirty), activeProfile);
-      const res = await store.patchBook(book.nr, dirty, book.originalTitle || book.editionTitle, null, { expectedRaw });
+      const res = await store.patchBook(book.nr, dirty, book.editionTitle || book.originalTitle, null, { expectedRaw });
       if (res && res.ok) {
         closeModal();
       } else {
@@ -2281,7 +2314,7 @@ function bindLookupAndAddForm() {
       const fd = new FormData(form);
       const fields = {
         editionTitle: String(fd.get('editionTitle') || '').trim(),
-        originalTitle: String(fd.get('originalTitle') || fd.get('editionTitle') || '').trim(),
+        originalTitle: String(fd.get('originalTitle') || '').trim(),
         author: String(fd.get('author') || '').trim(),
         authorSorted: String(fd.get('authorSorted') || '').trim(),
         shelf: String(fd.get('shelf') || '').trim(),

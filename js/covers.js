@@ -3,7 +3,7 @@
  * Never displays broken image icons or Open Library 1×1 transparent pixels.
  */
 
-import { getDisplayTitle } from './normalize.js?v=11';
+import { getDisplayTitle } from './normalize.js?v=12';
 
 const GENRE_PALETTES = {
   'roman': { bg: '#2B4C43', fg: '#F4EDE0', accent: '#D8A657' },
@@ -70,7 +70,7 @@ export function getPaletteForBook(book) {
   const key = (book.genre || '').trim().toLowerCase();
   const base = GENRE_PALETTES[key] || DEFAULT_PALETTE;
   // Tiny subtle shade shift per title for visual variety
-  const h = hashString(`${book.originalTitle}|${book.author}`);
+  const h = hashString(`${getDisplayTitle(book)}|${book.author}`);
   const variants = [0, 8, -8, 14];
   const shift = variants[h % variants.length];
   return { ...base, bg: shiftHex(base.bg, shift) };
