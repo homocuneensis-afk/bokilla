@@ -1,26 +1,26 @@
-const CACHE_VERSION = 'bokilla-shell-v10';
+const CACHE_VERSION = 'bokilla-shell-v11';
 const RUNTIME_CACHE = 'bokilla-cdn-v1';
 
 const SHELL_FILES = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './css/styles.css',
+  './css/styles.css?v=11',
   './assets/icon.svg',
   './assets/icon-180.png',
   './assets/icon-192.png',
   './assets/icon-512.png',
   './assets/icon-maskable-192.png',
   './assets/icon-maskable-512.png',
-  './js/normalize.js',
-  './js/covers.js',
-  './js/sync.js',
-  './js/vibes.js',
-  './js/wheel.js',
-  './js/insights.js',
-  './js/charts.js',
-  './js/lookup.js',
-  './js/app.js',
+  './js/normalize.js?v=11',
+  './js/covers.js?v=11',
+  './js/sync.js?v=11',
+  './js/vibes.js?v=11',
+  './js/wheel.js?v=11',
+  './js/insights.js?v=11',
+  './js/charts.js?v=11',
+  './js/lookup.js?v=11',
+  './js/app.js?v=11',
 ];
 
 self.addEventListener('install', (event) => {
@@ -101,7 +101,7 @@ self.addEventListener('fetch', (event) => {
         }
         return (
           (await cache.match(request)) ||
-          (await cache.match(request, { ignoreSearch: true })) ||
+          (!/\.(?:js|css)$/i.test(url.pathname) ? await cache.match(request, { ignoreSearch: true }) : null) ||
           (request.mode === 'navigate' ? await cache.match('./index.html') : null) ||
           Response.error()
         );

@@ -4,7 +4,7 @@
  * Sikkerhets- og redigeringsgarantier:
  * 1. Alle mutasjoner krever BOKILLA_TOKEN (>= 24 tegn i ScriptProperties), konstant-tid sammenligning.
  * 2. doGet(?action=ping) er uautentisert helsesjekk (nøkkelen sendes aldri i URL).
- * 3. list er strengt skrivebeskyttet (ingen ScriptLock / ingen skriving under lesing).
+ * 3. list bruker ScriptLock for konsistent lesing, og er strengt skrivebeskyttet (ingen skriving under lesing).
  *    Rader lagt inn manuelt uten Nr. (men med tittel) returneres med Nr.: -rowIndex.
  * 4. patchBook, addBook, deleteBook og onEdit bruker ScriptLock + feltnivå-delta + tillatelsesliste.
  *    Info-status (formelkolonne O) og Nr. kan aldri overskrives av patchBook.
@@ -626,6 +626,30 @@ function handleAddBook_(body) {
   }
 }
 
+function valuesEqual_(header, a, b) {
+  const sa = a === null || a === undefined ? '' : String(a).trim();
+  const sb = b === null || b === undefined ? '' : String(b).trim();
+  if (BOOLEAN_HEADERS.has(header)) {
+    const la = sa.toLowerCase();
+    const lb = sb.toLowerCase();
+    const truthy = { 'true': true, 'ja': true, 'x': true, '1': true };
+    const falsy = { 'false': true, '': true };
+    const aIsBool = Boolean(truthy[la] || falsy[la]);
+    const bIsBool = Boolean(truthy[lb] || falsy[lb]);
+    if (aIsBool && bIsBool) return Boolean(truthy[la]) === Boolean(truthy[lb]);
+    return sa === sb;
+  }
+  if (NUMERIC_HEADERS.has(header)) {
+    if (sa !== '' && sb !== '') {
+      const na = Number(sa.replace(',', '.'));
+      const nb = Number(sb.replace(',', '.'));
+      if (isFinite(na) && isFinite(nb)) return na === nb;
+    }
+    return sa === sb;
+  }
+  return sa === sb;
+}
+
 function handlePatchBook_(body) {
   const lock = LockService.getScriptLock();
   try {
@@ -671,10 +695,9 @@ function handlePatchBook_(body) {
         if (!WRITABLE_HEADERS.has(trimmed) || !(h in expectedValues)) continue;
         const col = map[trimmed];
         if (!col) continue;
-        const liveFmt = String(formatCellValue_(trimmed, liveRow[col - 1], tz) || '').trim();
-        const expFmt = String(expectedValues[h] === null || expectedValues[h] === undefined ? '' : expectedValues[h]).trim();
-        const newFmt = String(patchFields[h] === null || patchFields[h] === undefined ? '' : patchFields[h]).trim();
-        if (liveFmt !== expFmt && liveFmt !== newFmt) {
+        const liveRawVal = formatCellValue_(trimmed, liveRow[col - 1], tz);
+        const liveRaw = liveRawVal === null || liveRawVal === undefined ? '' : liveRawVal;
+        if (!valuesEqual_(trimmed, liveRaw, expectedValues[h]) && !valuesEqual_(trimmed, liveRaw, patchFields[h])) {
           return {
             ok: false,
             code: 'CONFLICT',
@@ -697,8 +720,9 @@ function handlePatchBook_(body) {
     const noteCol = map[pHeaders.note];
 
     const liveStart = startCol ? String(formatCellValue_(pHeaders.dateStarted, liveRow[startCol - 1], tz) || '').trim() : '';
+    const liveStatus = statusCol ? String(liveRow[statusCol - 1] || '').trim().toLowerCase() : '';
     const liveAlreadyRead = (readCol && formatCellValue_(pHeaders.check, liveRow[readCol - 1], tz) === true)
-      || (statusCol && String(liveRow[statusCol - 1] || '').trim().toLowerCase() === 'lest');
+      || (liveStatus === 'lest');
     const liveDateRead = dateCol ? String(formatCellValue_(pHeaders.dateRead, liveRow[dateCol - 1], tz) || '').trim() : '';
     const liveCount = countCol ? (Number(liveRow[countCol - 1]) || 0) : 0;
 
@@ -715,7 +739,8 @@ function handlePatchBook_(body) {
     if (serverMerge.finishTransition) {
       const endDate = String(serverMerge.endDate || '').trim();
       const effectiveStart = liveStart || String(serverMerge.startDate || '').trim();
-      const skipIncrement = (liveAlreadyRead && !endDate) || (liveAlreadyRead && endDate && liveDateRead === endDate);
+      const gjenleser = Boolean(serverMerge.explicitReread) || (liveAlreadyRead && (liveStatus === 'leser nå' || liveStatus === 'på pause'));
+      const skipIncrement = !gjenleser && ((liveAlreadyRead && !endDate) || (liveAlreadyRead && endDate && liveDateRead === endDate));
 
       if (countCol && !skipIncrement) {
         const baseCount = (liveAlreadyRead && liveCount === 0) ? 1 : liveCount;
@@ -852,8 +877,7 @@ function onEdit(e) {
     const endCol = startCol + numCols - 1;
     const values = e.range.getValues();
     const today = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd');
-    const lastDataRow = findLastDataRow_(sheet, map);
-    let nextNr = findMaxNr_(sheet, nrCol, Math.max(lastDataRow, startRow + numRows - 1)) + 1;
+    let nextNr = null;
 
     const profileConfigs = [PROFILE_HEADER_SETS.moumi, PROFILE_HEADER_SETS.boubi];
 
@@ -905,6 +929,10 @@ function onEdit(e) {
       if (nrCol && editedTitle) {
         const nrCell = sheet.getRange(sheetRow, nrCol);
         if (String(nrCell.getValue() || '').trim() === '') {
+          if (nextNr === null) {
+            const lastDataRow = findLastDataRow_(sheet, map);
+            nextNr = findMaxNr_(sheet, nrCol, Math.max(lastDataRow, startRow + numRows - 1)) + 1;
+          }
           nrCell.setValue(nextNr++);
         }
         copyInfoFormulaIfNeeded_(sheet, map, sheetRow);

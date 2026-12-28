@@ -419,8 +419,20 @@ export function isSuggestionEligible(book, { includeNonPhysical = false } = {}) 
   if (lowOwner === 'utlånt' || lowOwner === 'gitt bort' || lowOwner === 'ønskeliste' || lowOwner === 'returnert / fjernet') {
     return false;
   }
-  if (!includeNonPhysical && !book.isPhysicalFormat) return false;
+  if (!includeNonPhysical) {
+    return lowOwner === 'egen' && Boolean(book.isPhysicalFormat);
+  }
   return true;
+}
+
+export function findRawKey(rawObj, header) {
+  if (!rawObj || typeof rawObj !== 'object' || !header) return null;
+  if (Object.prototype.hasOwnProperty.call(rawObj, header)) return header;
+  const target = String(header).trim().toLowerCase();
+  for (const k of Object.keys(rawObj)) {
+    if (k.trim().toLowerCase() === target) return k;
+  }
+  return null;
 }
 
 export function isReadingNow(bookOrReader) {
@@ -536,15 +548,8 @@ export function projectCatalogForProfile(books, profile = 'moumi') {
 
 export function normalizeBook(raw, fallbackIdx = 0, activeProfile = 'moumi') {
   const readVal = (header) => {
-    if (!header) return '';
-    if (raw && Object.prototype.hasOwnProperty.call(raw, header)) return raw[header];
-    if (raw) {
-      const target = header.trim().toLowerCase();
-      for (const k of Object.keys(raw)) {
-        if (k.trim().toLowerCase() === target) return raw[k];
-      }
-    }
-    return '';
+    const rk = findRawKey(raw, header);
+    return rk !== null ? raw[rk] : '';
   };
 
   const nrParsed = parseSheetNumber(readVal(FIELD_TO_HEADER.nr));
@@ -603,6 +608,7 @@ export function normalizeBook(raw, fallbackIdx = 0, activeProfile = 'moumi') {
     loanDate,
     loanNote,
     readers,
+    _raw: raw && typeof raw === 'object' ? { ...raw } : null,
   };
 
   return projectBookForProfile(baseBook, activeProfile);
@@ -644,6 +650,29 @@ export function serializePatchForSheet(dirtyFields, profile = 'moumi') {
     const header = FIELD_TO_HEADER[key];
     if (!header) continue;
     out[header] = value === null || value === undefined ? '' : value;
+  }
+  return out;
+}
+
+export function buildExpectedRaw(book, dirtyKeys, profile = 'moumi') {
+  const out = {};
+  if (!book || !book._raw || typeof book._raw !== 'object' || !Array.isArray(dirtyKeys)) {
+    return out;
+  }
+  const p = profile === 'boubi' ? 'boubi' : 'moumi';
+  const rMap = READER_FIELD_HEADERS[p];
+
+  for (const key of dirtyKeys) {
+    if (READ_ONLY_FIELDS.has(key)) continue;
+    const canonicalHeader = key === 'onReadingTable'
+      ? rMap.readingTableRaw
+      : (Object.prototype.hasOwnProperty.call(rMap, key) ? rMap[key] : FIELD_TO_HEADER[key]);
+    if (!canonicalHeader) continue;
+    const rk = findRawKey(book._raw, canonicalHeader);
+    const rawVal = rk !== null ? book._raw[rk] : '';
+    // Temporary compatibility guard for pre-B1 Code.gs where false/0 are coerced to ''
+    if (rawVal === false || rawVal === 0) continue;
+    out[canonicalHeader] = rawVal === null || rawVal === undefined ? '' : rawVal;
   }
   return out;
 }

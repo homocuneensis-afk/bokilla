@@ -4,7 +4,8 @@
  * calendar-year boundary predicates for Hylle-bingo squares 1, 4, and 9.
  */
 
-import { getTodayOsloISO, findDuplicateNumbers, isValidOwnerStatus, isSuggestionEligible, isPausedReading, PROFILES } from './normalize.js';
+import { getTodayOsloISO, findDuplicateNumbers, isValidOwnerStatus, isSuggestionEligible, isPausedReading, PROFILES } from './normalize.js?v=11';
+import { MOOD_TO_VIBE, TEMPO_TO_VIBE, profileBookVibe } from './vibes.js?v=11';
 
 export function filterByScope(books, scope = 'owned_physical') {
   return books.filter((b) => {
@@ -652,8 +653,22 @@ export function pickTonightBooks(books, filters = {}, count = 3) {
   if (filters.gender) pool = pool.filter((b) => b.gender === filters.gender);
   if (filters.translatedOnly) pool = pool.filter(isTranslated);
   if (filters.untouchedShelfOnly) pool = pool.filter((b) => untouchedSet.has(b.shelf));
-  if (filters.mood) pool = pool.filter((b) => b.moods.includes(filters.mood.toLowerCase()));
-  if (filters.tempo) pool = pool.filter((b) => b.tempo === filters.tempo.toLowerCase());
+  if (filters.mood) {
+    const mLow = filters.mood.toLowerCase();
+    const mappedMood = MOOD_TO_VIBE[mLow];
+    pool = pool.filter((b) =>
+      b.moods.includes(mLow) ||
+      Boolean(mappedMood && profileBookVibe(b).moods.includes(mappedMood))
+    );
+  }
+  if (filters.tempo) {
+    const tLow = filters.tempo.toLowerCase();
+    const mappedTempo = TEMPO_TO_VIBE[tLow];
+    pool = pool.filter((b) =>
+      b.tempo === tLow ||
+      Boolean(mappedTempo && profileBookVibe(b).tempo === mappedTempo)
+    );
+  }
   if (filters.genre) pool = pool.filter((b) => b.genre.toLowerCase() === filters.genre.toLowerCase());
   if (filters.partnerFavOnly) {
     pool = pool.filter((b) => b.partner?.isRead && (b.partner.rating === null || b.partner.rating >= 4));

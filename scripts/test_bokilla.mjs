@@ -31,10 +31,13 @@ import {
   isRereading,
   formatMoodLabel,
   formatTempoLabel,
+  buildExpectedRaw,
+  PRESET_MOODS,
+  PRESET_TEMPOS,
 } from '../js/normalize.js';
-import { Store, isValidAppsScriptUrl, encodeConnectHash, decodeConnectHash } from '../js/sync.js';
+import { Store, diffCatalogCount, isValidAppsScriptUrl, encodeConnectHash, decodeConnectHash } from '../js/sync.js';
 import { computeInsights, computeExpedition, computeHouseholdComparison, filterByScope, getCleanupItems, pickTonightBooks, detectColumnMisalignment } from '../js/insights.js';
-import { getVibeRecommendations } from '../js/vibes.js';
+import { getVibeRecommendations, MOOD_TO_VIBE, TEMPO_TO_VIBE, profileBookVibe } from '../js/vibes.js';
 import { buildWheelCandidates } from '../js/wheel.js';
 import { createClothCoverSVG } from '../js/covers.js';
 import { uninvertAuthorName, findDuplicates } from '../js/lookup.js';
@@ -599,9 +602,191 @@ if (fs.existsSync(previewPath)) {
       editionTitle: catalog[(i + 10) % catalog.length].editionTitle,
     }));
     assert.equal(detectColumnMisalignment(scrambled), true, 'Misalignment detector must catch partial-sort scramble');
+
+    // R1.6 real-data check: Moumi gets >0 tonight matches for dark mood & slow tempo
+    const moumiCatalog = projectCatalogForProfile(catalog, 'moumi');
+    assert.ok(pickTonightBooks(moumiCatalog, { mood: 'dark' }).totalMatches > 0, 'Moumi must get >0 hits for mood=dark');
+    assert.ok(pickTonightBooks(moumiCatalog, { tempo: 'slow' }).totalMatches > 0, 'Moumi must get >0 hits for tempo=slow');
   });
 } else {
   console.log('  SKIP  local-preview.json not present yet (run enrich_catalog.py first)');
 }
+
+await test('R1.1: Version parity across index.html, sw.js, js/app.js, and all JS relative imports', () => {
+  const rootDir = path.resolve(__dirname, '..');
+  const html = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
+  const cssVer = html.match(/\.\/css\/styles\.css\?v=(\d+)/)?.[1];
+  const appVer = html.match(/\.\/js\/app\.js\?v=(\d+)/)?.[1];
+  assert.ok(cssVer && appVer, 'index.html must version both styles.css and app.js');
+  assert.equal(cssVer, appVer, 'index.html CSS and JS versions must match');
+  const expected = cssVer;
+
+  const sw = fs.readFileSync(path.join(rootDir, 'sw.js'), 'utf8');
+  const swCacheVer = sw.match(/const CACHE_VERSION = 'bokilla-shell-v(\d+)';/)?.[1];
+  assert.equal(swCacheVer, expected, 'sw.js CACHE_VERSION must match index.html');
+  const shellBlock = sw.match(/const SHELL_FILES = \[([\s\S]*?)\];/)?.[1] || '';
+  const shellAssetMatches = [...shellBlock.matchAll(/'(\.\/(?:css|js)\/[^']+)'/g)];
+  assert.ok(shellAssetMatches.length >= 10, 'SHELL_FILES must include CSS and JS entries');
+  for (const m of shellAssetMatches) {
+    assert.equal(m[1].match(/\?v=(\d+)$/)?.[1], expected, `SHELL_FILES entry ${m[1]} must use ?v=${expected}`);
+  }
+  assert.match(sw, /!\/\\\.\(\?:js\|css\)\$\/i\.test\(url\.pathname\)/, 'sw.js must skip ignoreSearch for .js/.css');
+
+  const appJs = fs.readFileSync(path.join(rootDir, 'js', 'app.js'), 'utf8');
+  const appBuild = appJs.match(/const APP_VERSION = 'v[^']+ \(build (\d+)\)';/)?.[1];
+  assert.equal(appBuild, expected, 'js/app.js APP_VERSION build number must match index.html');
+  assert.match(appJs, /const HEALED_KEY = `bokilla_healed_\$\{APP_VERSION\}`;/, 'HEALED_KEY must derive from APP_VERSION');
+
+  const jsDir = path.join(rootDir, 'js');
+  for (const file of fs.readdirSync(jsDir).filter((f) => f.endsWith('.js'))) {
+    const src = fs.readFileSync(path.join(jsDir, file), 'utf8');
+    const imports = [...src.matchAll(/from ['"](\.\/[^'"]+\.js(?:\?v=\d+)?)['"]/g)];
+    for (const im of imports) {
+      const ver = im[1].match(/\?v=(\d+)$/)?.[1];
+      assert.equal(ver, expected, `js/${file} import ${im[1]} must use ?v=${expected}`);
+    }
+  }
+});
+
+await test('R1.2: Raw snapshot (_raw), buildExpectedRaw, rawSchemaAuthoritative, and diffCatalogCount', async () => {
+  const raw = {
+    'Nr.': 10,
+    'Originaltittel': 'Testbok',
+    'Opprinnelsesland': '',
+    'Lest (avkryss)': false,
+    'Antall ganger lest': 0,
+    'Eierstatus': 'Egen',
+    'Lesebord / Utlån': 'Utlånt: Ola',
+    'Utlån': '',
+  };
+  const b = normalizeBook(raw, 0, 'moumi');
+  assert.equal(b.country, 'Ukjent');
+  assert.equal(b._raw['Opprinnelsesland'], '');
+  assert.equal(b._raw['Lest (avkryss)'], false);
+
+  const exp = buildExpectedRaw(b, ['country', 'isRead', 'readCount', 'loanRaw'], 'moumi');
+  assert.deepEqual(exp, { 'Opprinnelsesland': '', 'Utlån': '' }, 'false/0 skipped temporarily; empty strings preserved');
+  assert.deepEqual(buildExpectedRaw({ ...b, _raw: null }, ['country'], 'moumi'), {});
+
+  // diffCatalogCount ignores differences solely in _raw
+  const bCopy = { ...b, _raw: { ...b._raw, 'Opprinnelsesland': '  ' } };
+  assert.equal(diffCatalogCount([b], [bCopy]), 0);
+
+  // Store.init() with legacy build-10 cache lacking rawSchema: 2 keeps _raw = null even after local edit
+  const mem = makeMemoryStorage();
+  mem.setItem('bokilla_cache_v1', JSON.stringify({ books: [raw], serverTime: '2026-01-01T00:00:00Z' }));
+  const legacyStore = new Store({ storage: mem, fetchImpl: async () => ({ ok: false }) });
+  await legacyStore.init();
+  assert.equal(legacyStore.books[0]._raw, null);
+  assert.equal(legacyStore.rawSchemaAuthoritative, false);
+  await legacyStore.patchBook(10, { notes: 'Lokal' }, 'Testbok');
+  assert.equal(legacyStore.books[0]._raw, null);
+  assert.equal(JSON.parse(mem.getItem('bokilla_cache_v1')).rawSchema, undefined);
+
+  // patchBook sends expectedRaw verbatim and omits payload.expectedValues when {}
+  const sentPayloads = [];
+  const onlineStore = new Store({
+    storage: makeMemoryStorage(),
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      sentPayloads.push(body);
+      if (body.action === 'list') {
+        return { ok: true, text: async () => JSON.stringify({ ok: true, apiVersion: '3.0', books: [raw], serverTime: '2026-01-01T00:00:00Z' }) };
+      }
+      return { ok: true, text: async () => JSON.stringify({ ok: true, book: { ...raw, 'Opprinnelsesland': 'Norge' }, serverTime: '2026-01-01T00:01:00Z' }) };
+    },
+  });
+  onlineStore.saveConfig({ apiUrl: 'https://script.google.com/macros/s/ABCDEFGHIJKLMNOPQRST/exec', token: 'x'.repeat(28) });
+  await onlineStore.syncNow({ background: false, force: true });
+  assert.equal(onlineStore.rawSchemaAuthoritative, true);
+  await onlineStore.patchBook(10, { country: 'Norge' }, 'Testbok', null, { expectedRaw: { 'Opprinnelsesland': '' } });
+  assert.deepEqual(sentPayloads[1].expectedValues, { 'Opprinnelsesland': '' });
+  await onlineStore.patchBook(10, { notes: 'Ingen exp' }, 'Testbok', null, { expectedRaw: {} });
+  assert.equal('expectedValues' in sentPayloads[2], false);
+});
+
+await test('R1.5: Undated reread increments readCount and mirrors server baseCount rule', async () => {
+  const mem = makeMemoryStorage();
+  const s = new Store({ storage: mem, fetchImpl: async () => ({ ok: false }) });
+  s.books = normalizeCatalog([
+    { 'Nr.': 1, 'Originaltittel': 'Reread', 'Lest (avkryss)': true, 'Lesestatus': 'Leser nå', 'Antall ganger lest': 1, 'Eierstatus': 'Egen' },
+    { 'Nr.': 2, 'Originaltittel': 'ZeroCount', 'Lest (avkryss)': true, 'Lesestatus': 'Lest', 'Antall ganger lest': 0, 'Eierstatus': 'Egen' },
+    { 'Nr.': 3, 'Originaltittel': 'AlreadyRead', 'Lest (avkryss)': true, 'Lesestatus': 'Lest', 'Antall ganger lest': 2, 'Eierstatus': 'Egen' },
+  ], 'moumi');
+
+  const r1 = await s.patchBook(1, { isRead: true, readStatus: 'Lest' }, 'Reread', { finishTransition: true, startDate: '', endDate: '' });
+  assert.equal(r1.book.readCount, 2, 'Leser nå + Lest tidligere without date increments readCount');
+
+  const r2 = await s.patchBook(2, { isRead: true, readStatus: 'Lest' }, 'ZeroCount', { finishTransition: true, startDate: '', endDate: '', explicitReread: true });
+  assert.equal(r2.book.readCount, 2, 'readCount=0 on already-read book mirrors server baseCount=1 -> 2');
+
+  const r3 = await s.patchBook(3, { isRead: true, readStatus: 'Lest' }, 'AlreadyRead', { finishTransition: true, startDate: '', endDate: '' });
+  assert.equal(r3.book.readCount, 2, 'finishTransition without date and without explicitReread/isRereading does not increment');
+});
+
+await test('R1.6: MOOD_TO_VIBE / TEMPO_TO_VIBE cover all presets and handle custom tags safely', () => {
+  for (const m of PRESET_MOODS) {
+    assert.ok(MOOD_TO_VIBE[m], `Missing MOOD_TO_VIBE mapping for "${m}"`);
+  }
+  for (const t of PRESET_TEMPOS) {
+    assert.ok(TEMPO_TO_VIBE[t], `Missing TEMPO_TO_VIBE mapping for "${t}"`);
+  }
+  const darkBook = normalizeBook({
+    'Nr.': 1, 'Originaltittel': 'Dark Story', 'Eierstatus': 'Egen', 'Tags / Stemning': 'Stemning: dark | Tempo: slow',
+  }, 0, 'moumi');
+  const recs = getVibeRecommendations([darkBook], { mood: 'Mørk & intens', tempo: 'Langsom & fordypende' });
+  assert.equal(recs.length, 1);
+
+  const customBook = normalizeBook({
+    'Nr.': 2, 'Originaltittel': 'Custom Tag', 'Eierstatus': 'Egen', 'Tags / Stemning': 'Stemning: ukjenttag | Tempo: ukjenttempo', 'Sidetall': 180,
+  }, 0, 'moumi');
+  const prof = profileBookVibe(customBook);
+  assert.ok(prof.moods.length >= 1 && prof.moods.every((x) => typeof x === 'string' && x.length > 0));
+  assert.equal(prof.isExplicit, false);
+  assert.equal(prof.tempo, 'Kort & rask');
+});
+
+await test('R1.8: Suggestion eligibility allowlist excludes Lånt/Digitalt and Egen (digital)', () => {
+  const books = normalizeCatalog([
+    { 'Nr.': 1, 'Originaltittel': 'Owned Paper', 'Eierstatus': 'Egen', 'Format': 'Paperback' },
+    { 'Nr.': 2, 'Originaltittel': 'Borrowed Paper', 'Eierstatus': 'Lånt / Digitalt', 'Format': 'Paperback' },
+    { 'Nr.': 3, 'Originaltittel': 'Owned Digital Blank Format', 'Eierstatus': 'Egen (digital)', 'Format': '' },
+  ], 'moumi');
+  assert.deepEqual(buildWheelCandidates(books, { mode: 'all' }).slices.map((b) => b.nr), [1]);
+  assert.deepEqual(getVibeRecommendations(books).map((r) => r.book.nr), [1]);
+  assert.deepEqual(pickTonightBooks(books, {}).picks.map((b) => b.nr), [1]);
+});
+
+await test('R1.9: Outbox caps at 100 with error notify, and storage failure returns STORAGE_ERROR', async () => {
+  const events = [];
+  const mem = makeMemoryStorage();
+  const s = new Store({ storage: mem, onEvent: (e) => events.push(e) });
+  for (let i = 1; i <= 105; i++) {
+    assert.equal(s.queueOutboxPatch({ nr: i, clientRequestId: `req-${i}`, payload: {} }), true);
+  }
+  assert.equal(s.getPendingOutboxCount(), 100);
+  assert.equal(s.getOutbox()[0].clientRequestId, 'req-6');
+  assert.ok(events.some((e) => e.type === 'error' && /100/.test(e.message)));
+
+  const throwingStorage = {
+    getItem: () => null,
+    setItem: () => { throw new Error('QuotaExceededError'); },
+    removeItem: () => {},
+  };
+  const failEvents = [];
+  const prevOnline = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const failStore = new Store({ storage: throwingStorage, onEvent: (e) => failEvents.push(e) });
+  failStore.config.apiUrl = 'https://script.google.com/macros/s/ABCDEFGHIJKLMNOPQRST/exec';
+  failStore.config.token = 'x'.repeat(28);
+  failStore.books = normalizeCatalog([{ 'Nr.': 1, 'Originaltittel': 'FailSave', 'Eierstatus': 'Egen' }], 'moumi');
+  failStore.isOnline = () => false;
+  assert.equal(failStore.queueOutboxPatch({ nr: 1, clientRequestId: 'r1', payload: {} }), false);
+  const res = await failStore.patchBook(1, { notes: 'Skal ikke lagres' }, 'FailSave', null, { queueOffline: true });
+  assert.equal(res.ok, false);
+  assert.equal(res.code, 'STORAGE_ERROR');
+  assert.equal(failStore.books[0].notes, '');
+  assert.ok(failEvents.some((e) => e.type === 'error'));
+  if (prevOnline) Object.defineProperty(globalThis, 'navigator', prevOnline);
+});
 
 console.log(`\nALL ${passed} TESTS PASSED.`);

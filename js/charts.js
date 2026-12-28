@@ -4,8 +4,8 @@
  * Origin Countries, Translation Bridge, 17-Shelf Exploration Map & Mood×Tempo Matrix.
  */
 
-import { filterByScope, getShelfStats, getTopAuthorsStats } from './insights.js';
-import { formatMoodLabel, formatTempoLabel } from './normalize.js';
+import { filterByScope, getShelfStats, getTopAuthorsStats } from './insights.js?v=11';
+import { formatMoodLabel, formatTempoLabel } from './normalize.js?v=11';
 
 const chartRegistry = new Map();
 

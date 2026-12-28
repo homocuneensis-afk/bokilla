@@ -10,7 +10,9 @@ import {
   projectCatalogForProfile,
   serializePatchForSheet,
   bookToRawRow,
-} from './normalize.js';
+  findRawKey,
+  isRereading,
+} from './normalize.js?v=11';
 
 const CACHE_KEY = 'bokilla_cache_v1';
 const CONFIG_KEY = 'bokilla_config_v1';
@@ -111,11 +113,16 @@ function generateRequestId() {
 
 export function diffCatalogCount(prevBooks, nextBooks) {
   if (!prevBooks.length && nextBooks.length) return nextBooks.length;
-  const byNr = new Map(prevBooks.map((b) => [b.nr, JSON.stringify(b)]));
+  const stripRaw = (b) => {
+    if (!b || typeof b !== 'object') return b;
+    const { _raw, ...rest } = b;
+    return rest;
+  };
+  const byNr = new Map(prevBooks.map((b) => [b.nr, JSON.stringify(stripRaw(b))]));
   let changed = 0;
   for (const nb of nextBooks) {
     const old = byNr.get(nb.nr);
-    if (old !== JSON.stringify(nb)) changed++;
+    if (old !== JSON.stringify(stripRaw(nb))) changed++;
   }
   if (nextBooks.length < prevBooks.length) {
     changed += prevBooks.length - nextBooks.length;
@@ -129,6 +136,7 @@ export class Store {
     this.fetchImpl = fetchImpl;
     this.onEvent = onEvent;
     this.listeners = new Set();
+    this.rawSchemaAuthoritative = false;
 
     const saved = safeReadJSON(this.storage, CONFIG_KEY) || {};
     const goals = {
@@ -216,8 +224,10 @@ export class Store {
 
   saveCache(serverTime = new Date().toISOString()) {
     this.lastSyncAt = serverTime;
-    const rawRows = this.books.map(bookToRawRow);
-    safeWriteJSON(this.storage, CACHE_KEY, { books: rawRows, serverTime });
+    const rawRows = this.books.map((b) => (b._raw && typeof b._raw === 'object' ? b._raw : bookToRawRow(b)));
+    const payload = { books: rawRows, serverTime };
+    if (this.rawSchemaAuthoritative) payload.rawSchema = 2;
+    safeWriteJSON(this.storage, CACHE_KEY, payload);
   }
 
   consumeConnectHash() {
@@ -257,7 +267,12 @@ export class Store {
 
     const cached = safeReadJSON(this.storage, CACHE_KEY);
     if (cached && Array.isArray(cached.books) && cached.books.length > 0) {
+      const isAuth = cached.rawSchema === 2;
+      this.rawSchemaAuthoritative = isAuth;
       this.books = normalizeCatalog(cached.books, profile);
+      if (!isAuth) {
+        for (const b of this.books) b._raw = null;
+      }
       this.lastSyncAt = cached.serverTime || null;
       this.syncStatus = this.isConfigured() ? (this.isOnline() ? 'synced' : 'offline') : 'preview';
       this.emit('cache');
@@ -275,6 +290,7 @@ export class Store {
           const data = await resp.json();
           const rawRows = Array.isArray(data) ? data : (data.books || []);
           this.books = normalizeCatalog(rawRows, profile);
+          this.rawSchemaAuthoritative = true;
           this.lastSyncAt = (data && data.serverTime) || new Date().toISOString();
           this.syncStatus = 'preview';
           this.emit('preview');
@@ -358,33 +374,59 @@ export class Store {
   queueOutboxPatch(entry) {
     const list = this.getOutbox().filter((x) => x.clientRequestId !== entry.clientRequestId);
     list.push({ ...entry, queuedAt: new Date().toISOString() });
-    safeWriteJSON(this.storage, OUTBOX_KEY, list.slice(-25));
+    if (list.length > 100) {
+      this.notify('error', 'Offline-køen er full (maks 100 endringer) – de eldste usendte endringene ble forkastet.');
+    }
+    const ok = safeWriteJSON(this.storage, OUTBOX_KEY, list.slice(-100));
+    if (!ok) {
+      this.notify('error', 'Kunne ikke lagre endringen i lokal offline-kø (lagring full eller blokkert).');
+      return false;
+    }
+    return true;
   }
 
   applyLocalPatch_(nr, patchFields, profile, serverMerge = null) {
     const idx = this.books.findIndex((b) => b.nr === nr);
     if (idx === -1) return null;
     const cur = this.books[idx];
-    const mergedRaw = { ...bookToRawRow(cur), ...patchFields };
+    const hadAuthRaw = Boolean(cur._raw && typeof cur._raw === 'object');
+    const mergedRaw = { ...(hadAuthRaw ? cur._raw : bookToRawRow(cur)) };
+    const getRaw = (header) => {
+      const rk = findRawKey(mergedRaw, header);
+      return rk !== null ? mergedRaw[rk] : '';
+    };
+    const setRaw = (header, value) => {
+      const rk = findRawKey(mergedRaw, header);
+      mergedRaw[rk !== null ? rk : header] = value;
+    };
+    for (const [h, v] of Object.entries(patchFields || {})) {
+      setRaw(h, v);
+    }
     if (serverMerge && serverMerge.finishTransition) {
       const rHeaders = READER_FIELD_HEADERS[profile];
       const readerCur = cur.readers?.[profile] || cur;
       const endDate = String(serverMerge.endDate || '').trim();
+      const gjenleser = Boolean(serverMerge.explicitReread) || isRereading(readerCur);
       const skipIncrement =
-        (readerCur.isRead && !endDate) ||
-        (readerCur.isRead && endDate && readerCur.dateRead === endDate);
+        !gjenleser &&
+        ((readerCur.isRead && !endDate) ||
+          (readerCur.isRead && endDate && readerCur.dateRead === endDate));
       if (!skipIncrement) {
-        mergedRaw[rHeaders.readCount] = (readerCur.readCount || 0) + 1;
+        const baseCount = (readerCur.isRead && (!readerCur.readCount || readerCur.readCount === 0))
+          ? 1
+          : (readerCur.readCount || 0);
+        setRaw(rHeaders.readCount, baseCount + 1);
       }
       if (serverMerge.startDate && endDate && serverMerge.startDate <= endDate) {
         const entry = `Leseperiode: ${serverMerge.startDate}-${endDate}`;
-        const prevNote = String(mergedRaw[rHeaders.readingNote] || '').trim();
+        const prevNote = String(getRaw(rHeaders.readingNote) || '').trim();
         if (!prevNote.includes(entry)) {
-          mergedRaw[rHeaders.readingNote] = prevNote ? `${prevNote}\n${entry}` : entry;
+          setRaw(rHeaders.readingNote, prevNote ? `${prevNote}\n${entry}` : entry);
         }
       }
     }
     const updated = normalizeBook(mergedRaw, idx, this.getActiveProfile());
+    if (!hadAuthRaw) updated._raw = null;
     this.books[idx] = updated;
     this.mutationSeq++;
     this.saveCache();
@@ -505,6 +547,7 @@ export class Store {
         this.lastError = '';
         this.syncStatus = 'synced';
         this.serverApiVersion = res.apiVersion || null;
+        this.rawSchemaAuthoritative = true;
         this.saveCache(res.serverTime || new Date().toISOString());
         this.emit('sync', { changedCount });
 
@@ -561,11 +604,15 @@ export class Store {
     };
     if (nr < 0 && expectedTitle) payload.expectedTitle = expectedTitle;
     if (hasServerMerge) payload.serverMerge = { ...serverMerge, profile };
-    if (options.expectedValues) payload.expectedValues = serializePatchForSheet(options.expectedValues, profile);
+    if (options.expectedRaw && Object.keys(options.expectedRaw).length) {
+      payload.expectedValues = options.expectedRaw;
+    }
 
     if (!this.isOnline()) {
       if (options.queueOffline) {
-        this.queueOutboxPatch({ nr, clientRequestId, payload });
+        if (!this.queueOutboxPatch({ nr, clientRequestId, payload })) {
+          return { ok: false, code: 'STORAGE_ERROR', error: 'Kunne ikke lagre endringen i lokal offline-kø.' };
+        }
         const updated = this.applyLocalPatch_(nr, patchFields, profile, hasServerMerge ? serverMerge : null);
         this.notify('info', 'Offline: endringen er vist lokalt og lagt i kø til du er på nett igjen.');
         return { ok: true, queued: true, code: 'QUEUED', book: updated, oldNr: nr, newNr: updated?.nr ?? nr };
@@ -598,7 +645,9 @@ export class Store {
         this.emit('patch', { oldNr: nr, newNr: liveBook.nr });
       }
       if (res && res.code === 'NETWORK' && options.queueOffline) {
-        this.queueOutboxPatch({ nr, clientRequestId, payload });
+        if (!this.queueOutboxPatch({ nr, clientRequestId, payload })) {
+          return { ok: false, code: 'STORAGE_ERROR', error: 'Kunne ikke lagre endringen i lokal offline-kø.' };
+        }
         const updated = this.applyLocalPatch_(nr, patchFields, profile, hasServerMerge ? serverMerge : null);
         this.notify('info', 'Nettverksfeil: endringen er vist lokalt og sendes automatisk senere.');
         return { ok: true, queued: true, code: 'QUEUED', book: updated, oldNr: nr, newNr: updated?.nr ?? nr };
@@ -670,7 +719,7 @@ export class Store {
 
   async deleteBook(nr, expectedTitle = '', clientRequestId = generateRequestId()) {
     const existing = this.books.find((b) => b.nr === nr);
-    const deletedRaw = existing ? bookToRawRow(existing) : null;
+    const deletedRaw = existing ? (existing._raw || bookToRawRow(existing)) : null;
 
     if (!this.isConfigured()) {
       if (!existing) return { ok: false, code: 'NOT_FOUND', error: 'Fant ikke boken lokalt.' };

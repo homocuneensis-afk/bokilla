@@ -7,7 +7,7 @@
  * Layer 3: User 4-5* taste DNA boost from reading history
  */
 
-import { isSuggestionEligible } from './normalize.js';
+import { isSuggestionEligible } from './normalize.js?v=11';
 
 export const SEASONS = ['Vår', 'Sommer', 'Høst', 'Vinter'];
 
@@ -25,6 +25,25 @@ export const TEMPOS = [
   'Langsom & fordypende',
   'Ukjent lengde',
 ];
+
+export const MOOD_TO_VIBE = {
+  dark: 'Mørk & intens',
+  mysterious: 'Mørk & intens',
+  tense: 'Mørk & intens',
+  reflective: 'Tankefull & litterær',
+  emotional: 'Tankefull & litterær',
+  sad: 'Tankefull & litterær',
+  informative: 'Nysgjerrig & lærende',
+  challenging: 'Dyp & klassisk',
+  funny: 'Varm & lett',
+  hopeful: 'Varm & lett',
+};
+
+export const TEMPO_TO_VIBE = {
+  fast: 'Kort & rask',
+  medium: 'Jevn flyt',
+  slow: 'Langsom & fordypende',
+};
 
 export function getCurrentSeason(now = new Date()) {
   const m = now.getMonth() + 1;
@@ -49,7 +68,11 @@ function normalizeText(book) {
 }
 
 function inferTempo(book) {
-  if (book.tempo) return book.tempo;
+  if (book.tempo) {
+    const low = String(book.tempo).trim().toLowerCase();
+    const mapped = TEMPO_TO_VIBE[low] || TEMPOS.find((v) => v.toLowerCase() === low);
+    if (mapped) return mapped;
+  }
   if (book.pages !== null && book.pages !== undefined) {
     if (book.pages < 220) return 'Kort & rask';
     if (book.pages <= 400) return 'Jevn flyt';
@@ -68,7 +91,18 @@ function inferTempo(book) {
 
 function inferMoods(book) {
   if (book.moods && book.moods.length) {
-    return { moods: book.moods, isExplicit: true };
+    const mapped = [];
+    const seen = new Set();
+    for (const m of book.moods) {
+      const low = String(m || '').trim().toLowerCase();
+      if (!low) continue;
+      const vibe = MOOD_TO_VIBE[low] || MOODS.find((v) => v.toLowerCase() === low);
+      if (vibe && !seen.has(vibe)) {
+        seen.add(vibe);
+        mapped.push(vibe);
+      }
+    }
+    if (mapped.length) return { moods: mapped, isExplicit: true };
   }
   const text = normalizeText(book);
   const g = (book.genre || '').toLowerCase();

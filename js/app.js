@@ -22,9 +22,10 @@ import {
   PRESET_MOODS,
   PRESET_TEMPOS,
   bookToRawRow,
-} from './normalize.js';
-import { createCoverElement } from './covers.js';
-import { Store, isValidAppsScriptUrl, encodeConnectHash } from './sync.js';
+  buildExpectedRaw,
+} from './normalize.js?v=11';
+import { createCoverElement } from './covers.js?v=11';
+import { Store, isValidAppsScriptUrl, encodeConnectHash } from './sync.js?v=11';
 import {
   computeInsights,
   computeExpedition,
@@ -32,18 +33,19 @@ import {
   pickTonightBooks,
   getCleanupItems,
   detectColumnMisalignment,
-} from './insights.js';
-import { renderInsightsVisuals, renderHouseholdComparisonPanel } from './charts.js';
+} from './insights.js?v=11';
+import { renderInsightsVisuals, renderHouseholdComparisonPanel } from './charts.js?v=11';
 import {
   searchBooksOnline,
   lookupAuthorWikidata,
   findDuplicates,
   startBarcodeScanner,
-} from './lookup.js';
-import { getCurrentSeason, getVibeRecommendations } from './vibes.js';
-import { BookWheel, buildWheelCandidates } from './wheel.js';
+} from './lookup.js?v=11';
+import { getCurrentSeason, getVibeRecommendations } from './vibes.js?v=11';
+import { BookWheel, buildWheelCandidates } from './wheel.js?v=11';
 
-const APP_VERSION = 'v3.2 (build 10)';
+const APP_VERSION = 'v3.3 (build 11)';
+const HEALED_KEY = `bokilla_healed_${APP_VERSION}`;
 
 const VIEW_TITLES = {
   salon: 'Hjem',
@@ -58,7 +60,7 @@ const osloTimeFmt = new Intl.DateTimeFormat('nb-NO', { timeZone: 'Europe/Oslo', 
 
 const DEFAULT_FILTERS = {
   shelf: '', genre: '', language: '', country: '', gender: '',
-  year: '', decade: null, origLang: '', mood: '', tempo: '',
+  year: '', decade: null, origLang: '', mood: '', tempo: '', reader: '',
 };
 
 const state = {
@@ -84,11 +86,12 @@ const state = {
 
 function saveUiState() {
   try {
+    const { reader, ...persistedFilters } = state.filters;
     localStorage.setItem(UI_STATE_KEY, JSON.stringify({
       libMode: state.libMode,
       libTab: state.libTab,
       sort: state.sort,
-      filters: state.filters,
+      filters: persistedFilters,
     }));
   } catch {
     // ignore
@@ -103,7 +106,7 @@ function loadUiState() {
     if (parsed.libMode) state.libMode = parsed.libMode;
     if (parsed.libTab) state.libTab = parsed.libTab;
     if (parsed.sort) state.sort = parsed.sort;
-    if (parsed.filters) state.filters = { ...DEFAULT_FILTERS, ...parsed.filters };
+    if (parsed.filters) state.filters = { ...DEFAULT_FILTERS, ...parsed.filters, reader: '' };
   } catch {
     // ignore
   }
@@ -163,7 +166,7 @@ async function clearAppCacheAndReload() {
       const keys = await caches.keys();
       await Promise.all(keys.filter((k) => k.startsWith('bokilla-')).map((k) => caches.delete(k)));
     }
-    sessionStorage.removeItem('bokilla_healed_v10');
+    sessionStorage.removeItem(HEALED_KEY);
   } catch {
     // ignore
   }
@@ -398,6 +401,7 @@ function renderAll(reason = 'update', meta = {}) {
   }
   if (reason === 'profile') {
     state.insightsLens = store.getActiveProfile();
+    state.filters.reader = '';
     state.tonightSeed = [];
     if (state.wheelInstance) state.wheelInstance.items = [];
   }
@@ -872,17 +876,21 @@ function renderInsightsView() {
     }
   }
 
+  const jump = (opts) => jumpToLibrary({
+    ...opts,
+    reader: lens !== store.getActiveProfile() ? lens : '',
+  });
   renderInsightsVisuals(viewBooks, scope, {
-    onFilterYear: (yr) => jumpToLibrary({ tab: 'read', year: yr, sort: 'dateRead-desc' }),
-    onFilterGender: (g) => jumpToLibrary({ gender: g }),
-    onFilterDecade: (dec) => jumpToLibrary({ decade: dec }),
+    onFilterYear: (yr) => jump({ tab: 'read', year: yr, sort: 'dateRead-desc' }),
+    onFilterGender: (g) => jump({ gender: g }),
+    onFilterDecade: (dec) => jump({ decade: dec }),
     onOpenBook: (nr) => openDrawer(nr),
-    onFilterCountry: (c) => jumpToLibrary({ country: c }),
-    onFilterLanguagePair: (ol, el) => jumpToLibrary({ origLang: ol, language: el }),
-    onFilterMoodTempo: (m, t) => jumpToLibrary({ mood: m, tempo: t }),
-    onFilterShelf: (shelf) => jumpToLibrary({ shelf, tab: 'owned' }),
-    onSearchAuthor: (name) => jumpToLibrary({ search: name }),
-    onSearchText: (q) => jumpToLibrary({ search: q }),
+    onFilterCountry: (c) => jump({ country: c }),
+    onFilterLanguagePair: (ol, el) => jump({ origLang: ol, language: el }),
+    onFilterMoodTempo: (m, t) => jump({ mood: m, tempo: t }),
+    onFilterShelf: (shelf) => jump({ shelf, tab: 'owned' }),
+    onSearchAuthor: (name) => jump({ search: name }),
+    onSearchText: (q) => jump({ search: q }),
   });
 }
 
@@ -899,6 +907,7 @@ function jumpToLibrary(opts = {}) {
     origLang: opts.origLang || '',
     mood: opts.mood || '',
     tempo: opts.tempo || '',
+    reader: opts.reader || '',
   };
   state.libTab = opts.tab || (store.config.scope === 'owned_physical' ? 'owned' : 'all');
   if (opts.sort) state.sort = opts.sort;
@@ -915,7 +924,9 @@ function jumpToLibrary(opts = {}) {
    VIEW 3: BIBLIOTEKET
    ===================================================================== */
 function getFilteredLibraryBooks() {
-  let list = store.books;
+  let list = state.filters.reader
+    ? projectCatalogForProfile(store.books, state.filters.reader)
+    : store.books;
   const tab = state.libTab;
   list = list.filter((b) => {
     const lowOwner = (b.ownerStatus || '').toLowerCase();
@@ -1050,6 +1061,12 @@ function renderActiveFilterChips() {
   const wrap = document.getElementById('active-filter-chips');
   if (!wrap) return;
   const chips = [];
+  if (state.filters.reader) {
+    const rLabel = state.filters.reader === 'household'
+      ? 'Samlet'
+      : (PROFILES[state.filters.reader]?.shortName || state.filters.reader);
+    chips.push({ key: 'reader', label: `Leser: ${rLabel}` });
+  }
   if (state.filters.year) chips.push({ key: 'year', label: `Lest år: ${state.filters.year}` });
   if (state.filters.decade !== null) {
     chips.push({ key: 'decade', label: state.filters.decade === 'pre1870' ? 'Før 1870' : `${state.filters.decade}-årene` });
@@ -1312,6 +1329,13 @@ function renderDrawer(book) {
       : book.ownerStatus;
 
   wrap.innerHTML = '';
+  if (state.view === 'library' && state.filters.reader && state.filters.reader !== store.getActiveProfile()) {
+    const activeShort = PROFILES[store.getActiveProfile()]?.shortName || store.getActiveProfile();
+    wrap.insertAdjacentHTML(
+      'beforeend',
+      `<p class="muted" style="font-size:0.82rem;margin-bottom:8px">Viser status for aktiv profil (${esc(activeShort)}).</p>`
+    );
+  }
   const hero = document.createElement('div');
   hero.className = 'drawer-hero';
   hero.appendChild(createCoverElement(book, { size: 'lg' }));
@@ -1453,7 +1477,9 @@ function closeModal(fromPopState = false) {
   if (!fromPopState && history.state?.bokillaLayer === 'modal') {
     try { history.back(); } catch { /* ignore */ }
   }
-  if (document.getElementById('drawer-backdrop').hidden && state.lastFocusEl?.focus) {
+  if (!document.getElementById('drawer-backdrop').hidden) {
+    document.getElementById('btn-close-drawer')?.focus();
+  } else if (state.lastFocusEl?.focus) {
     state.lastFocusEl.focus();
     state.lastFocusEl = null;
   }
@@ -1471,7 +1497,7 @@ function openFinishModal(book) {
         <div class="span-2">
           <label class="check-inline" style="margin-bottom:8px">
             <input type="checkbox" name="noDate" id="finish-no-date" />
-            Lest tidligere (uten dato — påvirker ikke 2026-mål/tidslinje)
+            Lest tidligere (uten dato — påvirker ikke årsmål eller tidslinje)
           </label>
           <label>Dato lest<input type="date" name="dateRead" value="${getTodayOsloISO()}" required /></label>
         </div>
@@ -1577,7 +1603,7 @@ function openFinishModal(book) {
         dateRead: preservedDate,
         dateStarted: '',
       };
-      const expectedValues = {};
+      const expectedKeys = [];
       if (book.onReadingTable) {
         dirty.onReadingTable = false;
         if (store.getActiveProfile() === 'moumi' && /^lesebord\b/i.test(book.rawLoanOrTable || '')) {
@@ -1587,16 +1613,18 @@ function openFinishModal(book) {
       if (newRating !== (book.rating || 0)) dirty.rating = newRating === 0 ? '' : newRating;
       if (nextTags !== book.tagsRaw) {
         dirty.tagsRaw = nextTags;
-        expectedValues.tagsRaw = book.tagsRaw || '';
+        expectedKeys.push('tagsRaw');
       }
       if (newNote !== (book.readingNote || '').trim()) dirty.readingNote = newNote;
 
+      const activeProfile = store.getActiveProfile();
+      const expectedRaw = expectedKeys.length ? buildExpectedRaw(book, expectedKeys, activeProfile) : {};
       const res = await store.patchBook(
         book.nr,
         dirty,
         book.originalTitle || book.editionTitle,
-        { finishTransition: true, startDate: book.dateStarted || '', endDate: chosenDate },
-        Object.keys(expectedValues).length ? { expectedValues } : {}
+        { finishTransition: true, startDate: book.dateStarted || '', endDate: chosenDate, explicitReread: Boolean(book.isRead) },
+        Object.keys(expectedRaw).length ? { expectedRaw } : {}
       );
       if (res && res.ok) {
         closeModal();
@@ -1622,7 +1650,7 @@ async function markLoanReturned(book) {
     patch,
     book.originalTitle || book.editionTitle,
     null,
-    { expectedValues: { ownerStatus: book.ownerStatus || '', loanRaw: prevLoan } }
+    { expectedRaw: buildExpectedRaw(book, ['ownerStatus', 'loanRaw'], store.getActiveProfile()) }
   );
   if (res && res.ok) {
     showToast(`«${getDisplayTitle(book)}» er markert levert tilbake.`, 'success', {
@@ -1667,7 +1695,7 @@ function openLoanModal(book, editExisting = false) {
         { ownerStatus: 'Utlånt', loanRaw: formatLoanString(name, d, note) },
         book.originalTitle || book.editionTitle,
         null,
-        { expectedValues: { ownerStatus: book.ownerStatus || '', loanRaw: book.loanRaw || '' } }
+        { expectedRaw: buildExpectedRaw(book, ['ownerStatus', 'loanRaw'], store.getActiveProfile()) }
       );
       if (res && res.ok) closeModal();
       else {
@@ -1690,7 +1718,7 @@ function openRemoveBookModal(book) {
         <div class="remove-choice-card">
           <h4>📦 Gitt bort / ute av samlingen (behold lesehistorikk)</h4>
           <p class="muted" style="font-size:0.84rem">Boka tas bort fra bokhyllene og forslag/lykkehjul, men all lesehistorikk, datoer og stjernevurderinger for både Moumi og Boubi beholdes i statistikken.</p>
-          <label>Valgfritt notat (f.eks. hvem som fikk den)<input type="text" id="give-away-note" placeholder="F.eks. Gitt bort til Anders (des. 2026)" /></label>
+          <label>Valgfritt notat (f.eks. hvem som fikk den)<input type="text" id="give-away-note" placeholder="F.eks. Gitt bort til Anders" /></label>
           <div class="form-actions" style="justify-content:flex-start">
             <button type="button" class="btn btn--primary" id="btn-mark-given" ${isGivenAway(book) ? 'disabled' : ''}>${isGivenAway(book) ? 'Allerede merket som gitt bort' : 'Merk som gitt bort'}</button>
           </div>
@@ -1732,7 +1760,7 @@ function openRemoveBookModal(book) {
         patch,
         expTitle,
         null,
-        { expectedValues: { ownerStatus: prevOwner || '', loanRaw: prevLoan } }
+        { expectedRaw: buildExpectedRaw(book, ['ownerStatus', 'loanRaw'], store.getActiveProfile()) }
       );
       if (res && res.ok) {
         closeModal();
@@ -1755,12 +1783,22 @@ function openRemoveBookModal(book) {
       });
     }
     delBtn?.addEventListener('click', async () => {
+      const hadDrawer = !document.getElementById('drawer-backdrop').hidden;
       delBtn.disabled = true;
       delBtn.textContent = 'Sletter…';
       const res = await store.deleteBook(book.nr, expTitle);
       if (res && res.ok) {
-        closeModal();
-        closeDrawer();
+        document.getElementById('modal-backdrop').hidden = true;
+        document.getElementById('drawer-backdrop').hidden = true;
+        state.activeBookNr = null;
+        updateBodyModalLock();
+        if (state.lastFocusEl?.focus) {
+          state.lastFocusEl.focus();
+          state.lastFocusEl = null;
+        }
+        if (history.state?.bokillaLayer === 'modal') {
+          try { history.go(hadDrawer ? -2 : -1); } catch { /* ignore */ }
+        }
         showToast(`Slettet «${getDisplayTitle(book)}» fra katalogen.`, 'info', res.deletedRaw ? {
           label: 'Angre',
           durationMs: 11000,
@@ -1862,17 +1900,14 @@ function openEditModal(book) {
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const dirty = {};
-      const expectedValues = {};
       if (isReadInput && isReadInput.checked !== Boolean(book.isRead)) {
         dirty.isRead = isReadInput.checked;
-        expectedValues.isRead = Boolean(book.isRead);
       }
       for (const [k, , type] of editable) {
         const rawNew = form.querySelector(`[name="${k}"]`).value.trim();
         const prev = book[k] === null || book[k] === undefined ? '' : String(book[k]).trim();
         if (rawNew !== prev) {
           dirty[k] = type === 'number' ? (rawNew === '' ? '' : Number(rawNew)) : rawNew;
-          expectedValues[k] = prev;
         }
       }
       if (!Object.keys(dirty).length) {
@@ -1885,7 +1920,8 @@ function openEditModal(book) {
       submitBtn.disabled = true;
       submitBtn.textContent = 'Lagrer…';
 
-      const res = await store.patchBook(book.nr, dirty, book.originalTitle || book.editionTitle, null, { expectedValues });
+      const expectedRaw = buildExpectedRaw(book, Object.keys(dirty), activeProfile);
+      const res = await store.patchBook(book.nr, dirty, book.originalTitle || book.editionTitle, null, { expectedRaw });
       if (res && res.ok) {
         closeModal();
       } else {
@@ -1915,7 +1951,16 @@ function openBingoModal(sq) {
       info.tabIndex = 0;
       info.setAttribute('role', 'button');
       info.innerHTML = `<div class="mini-rec__title">${esc(getDisplayTitle(b))}</div><div class="mini-rec__sub">${esc(b.author || b.authorSorted)} · ${esc(b.shelf)}</div>`;
-      info.addEventListener('click', () => { closeModal(); openDrawer(b.nr); });
+      info.addEventListener('click', () => {
+        const opener = state.lastFocusEl;
+        document.getElementById('modal-backdrop').hidden = true;
+        updateBodyModalLock();
+        if (history.state?.bokillaLayer === 'modal') {
+          try { history.replaceState({ bokillaLayer: 'drawer' }, ''); } catch { /* ignore */ }
+        }
+        openDrawer(b.nr, true);
+        state.lastFocusEl = opener;
+      });
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn btn--secondary btn--sm';
@@ -2326,10 +2371,11 @@ function wireEvents() {
     }
   });
 
-  window.addEventListener('popstate', () => {
+  window.addEventListener('popstate', (event) => {
+    const layer = event.state?.bokillaLayer || null;
     if (!document.getElementById('modal-backdrop').hidden) {
       closeModal(true);
-    } else if (!document.getElementById('drawer-backdrop').hidden) {
+    } else if (!document.getElementById('drawer-backdrop').hidden && layer !== 'drawer') {
       closeDrawer(true);
     }
   });
@@ -2454,8 +2500,8 @@ function wireEvents() {
 async function boot() {
   try {
     const params = new URLSearchParams(window.location.search);
-    if ((params.has('oppdater') || params.has('fresh')) && !sessionStorage.getItem('bokilla_healed_v10')) {
-      sessionStorage.setItem('bokilla_healed_v10', '1');
+    if ((params.has('oppdater') || params.has('fresh')) && !sessionStorage.getItem(HEALED_KEY)) {
+      sessionStorage.setItem(HEALED_KEY, '1');
       if ('serviceWorker' in navigator) {
         const regs = await navigator.serviceWorker.getRegistrations();
         await Promise.all(regs.map((r) => r.unregister().catch(() => {})));
