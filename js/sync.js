@@ -12,7 +12,7 @@ import {
   bookToRawRow,
   findRawKey,
   isRereading,
-} from './normalize.js?v=12';
+} from './normalize.js?v=13';
 
 const CACHE_KEY = 'bokilla_cache_v1';
 const CONFIG_KEY = 'bokilla_config_v1';

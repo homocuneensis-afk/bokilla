@@ -4,7 +4,7 @@
  * and mobile camera ISBN barcode scanner (BarcodeDetector primary + SRI html5-qrcode fallback).
  */
 
-import { getDisplayTitle, normalizeIsbn, isValidIsbn, isbnTo13 } from './normalize.js?v=12';
+import { getDisplayTitle, normalizeIsbn, isValidIsbn, isbnTo13 } from './normalize.js?v=13';
 
 const HTML5_QRCODE_URL = 'https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js';
 const HTML5_QRCODE_SRI = 'sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+';

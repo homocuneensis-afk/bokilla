@@ -564,7 +564,7 @@ export function normalizeBook(raw, fallbackIdx = 0, activeProfile = 'moumi') {
   const { loanedTo, loanDate, loanNote } = parseLoanInfo(loanRaw, ownerStatus, rawLoanOrTable);
   const pagesRaw = parseSheetNumber(readVal(FIELD_TO_HEADER.pages));
   const pages = pagesRaw !== null && pagesRaw >= 1 && pagesRaw <= 10000 ? Math.round(pagesRaw) : null;
-  const coverUrlRaw = cleanStr(readVal(FIELD_TO_HEADER.coverUrl));
+  const coverUrlRaw = cleanStr(readVal(FIELD_TO_HEADER.coverUrl)).replace(/^http:\/\//i, 'https://');
   const coverUrl = /^https:\/\//i.test(coverUrlRaw) ? coverUrlRaw : '';
   const isbn = normalizeIsbn(readVal(FIELD_TO_HEADER.isbn));
   const isbnValid = isbn ? isValidIsbn(isbn) : true;

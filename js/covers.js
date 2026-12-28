@@ -3,7 +3,7 @@
  * Never displays broken image icons or Open Library 1×1 transparent pixels.
  */
 
-import { getDisplayTitle } from './normalize.js?v=12';
+import { getDisplayTitle } from './normalize.js?v=13';
 
 const GENRE_PALETTES = {
   'roman': { bg: '#2B4C43', fg: '#F4EDE0', accent: '#D8A657' },

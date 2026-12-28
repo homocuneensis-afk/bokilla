@@ -428,6 +428,49 @@ async function run() {
     }
     console.log(`  PASS  Check 6: Bingo -> candidate opens drawer cleanly without closing`);
 
+    // Check 7: R3.5/R3.6 – Reading log, #filter-status, no nested button inside role="button", and modal Tab focus trap
+    const logOk = await client.eval(`Boolean(document.getElementById('reading-log-section') && document.querySelectorAll('#reading-log-list .reading-log-year').length >= 1)`);
+    if (!logOk) throw new Error('Check 7 failed: #reading-log-section missing or empty');
+
+    await client.eval(`document.querySelector('.nav-btn[data-view="library"]').click()`);
+    await sleep(200);
+    const libA11y = await client.eval(`({
+      hasStatusFilter: Boolean(document.getElementById('filter-status')),
+      nestedButtons: document.querySelectorAll('[role="button"] button').length,
+    })`);
+    if (!libA11y.hasStatusFilter || libA11y.nestedButtons !== 0) {
+      throw new Error(`Check 7 failed (library): ${JSON.stringify(libA11y)}`);
+    }
+
+    await client.eval(`document.querySelector('.nav-btn[data-view="salon"]').click()`);
+    await sleep(150);
+    const salonNested = await client.eval(`document.querySelectorAll('[role="button"] button').length`);
+    if (salonNested !== 0) {
+      throw new Error(`Check 7 failed (salon nested buttons): ${salonNested}`);
+    }
+
+    await client.eval(`document.getElementById('btn-settings').click()`);
+    await sleep(150);
+    const trapOk = await client.eval(`(() => {
+      const root = document.querySelector('#modal-backdrop .modal');
+      const focusables = [...root.querySelectorAll(
+        'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])'
+      )].filter((el) => !el.hidden && !el.closest('[hidden]') && el.getClientRects().length > 0);
+      if (focusables.length < 2) return { ok: false, reason: 'too few focusables' };
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      last.focus();
+      const ev = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+      window.dispatchEvent(ev);
+      return { ok: document.activeElement === first && ev.defaultPrevented, activeId: document.activeElement?.id, firstId: first.id };
+    })()`);
+    await client.eval(`document.getElementById('btn-close-modal').click()`);
+    await sleep(100);
+    if (!trapOk.ok) {
+      throw new Error(`Check 7 failed (focus trap): ${JSON.stringify(trapOk)}`);
+    }
+    console.log(`  PASS  Check 7: Reading log, #filter-status, 0 nested buttons, modal Tab focus trap`);
+
     // Check 2: Verify zero runtime exceptions and zero CSP violations
     if (runtimeErrors.length > 0) {
       throw new Error(`Runtime exceptions: ${runtimeErrors.join(' | ')}`);
@@ -436,7 +479,7 @@ async function run() {
       throw new Error(`CSP violations: ${cspViolations.join(' | ')}`);
     }
     console.log(`  PASS  Check 2: 0 Runtime exceptions, 0 CSP violations (${offlineMode ? 'offline mode' : 'online mode'})`);
-    console.log(`\nALL 6 CDP SMOKE CHECKS PASSED (${offlineMode ? 'offline' : 'online'}).`);
+    console.log(`\nALL 7 CDP SMOKE CHECKS PASSED (${offlineMode ? 'offline' : 'online'}).`);
   } finally {
     client?.close();
     if (proc) {

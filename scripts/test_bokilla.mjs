@@ -38,7 +38,8 @@ import {
   PRESET_TEMPOS,
 } from '../js/normalize.js';
 import { Store, diffCatalogCount, isValidAppsScriptUrl, encodeConnectHash, decodeConnectHash } from '../js/sync.js';
-import { computeInsights, computeExpedition, computeHouseholdComparison, filterByScope, getCleanupItems, pickTonightBooks, detectColumnMisalignment } from '../js/insights.js';
+import { computeInsights, computeExpedition, computeHouseholdComparison, filterByScope, getCleanupItems, pickTonightBooks, detectColumnMisalignment, groupReadingLogByYear } from '../js/insights.js';
+import { computeTimelineStats, collectReadEventsForCharts } from '../js/charts.js';
 import { getVibeRecommendations, MOOD_TO_VIBE, TEMPO_TO_VIBE, profileBookVibe } from '../js/vibes.js';
 import { buildWheelCandidates } from '../js/wheel.js';
 import { createClothCoverSVG, getPaletteForBook } from '../js/covers.js';
@@ -894,6 +895,118 @@ await test('R2.5: enrich_catalog.py aborts fast when W1 is not Utgavetittel (pos
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+await test('R3.1a: New Year rollover (0-book currentYear, monthly denom, 365-day runway, Bingo sq1 fallback)', () => {
+  const sample = normalizeCatalog([
+    { 'Nr.': 1, 'Utgavetittel': 'Bok A', 'Forfatter / Redaktør': 'A', 'Hylle / Plassering': 'Hylle 1', 'Eierstatus': 'Egen', 'Lest (avkryss)': true, 'Dato lest': '2026-01-10', 'Format': 'Paperback' },
+    { 'Nr.': 2, 'Utgavetittel': 'Bok B', 'Forfatter / Redaktør': 'B', 'Hylle / Plassering': 'Hylle 1', 'Eierstatus': 'Egen', 'Lest (avkryss)': false, 'Format': 'Paperback' },
+    { 'Nr.': 3, 'Utgavetittel': 'Bok C', 'Forfatter / Redaktør': 'C', 'Hylle / Plassering': 'Hylle 2', 'Eierstatus': 'Egen', 'Lest (avkryss)': true, 'Dato lest': '2026-06-20', 'Format': 'Paperback' },
+    { 'Nr.': 4, 'Utgavetittel': 'Bok D', 'Forfatter / Redaktør': 'D', 'Hylle / Plassering': 'Hylle 2', 'Eierstatus': 'Egen', 'Lest (avkryss)': false, 'Format': 'Paperback' },
+    { 'Nr.': 5, 'Utgavetittel': 'Bok E', 'Forfatter / Redaktør': 'E', 'Hylle / Plassering': 'Hylle 2', 'Eierstatus': 'Egen', 'Lest (avkryss)': false, 'Format': 'Paperback' },
+    { 'Nr.': 6, 'Utgavetittel': 'Bok F', 'Forfatter / Redaktør': 'F', 'Hylle / Plassering': 'Hylle 2', 'Eierstatus': 'Egen', 'Lest (avkryss)': false, 'Format': 'Paperback' },
+  ], 'moumi');
+
+  const tl = computeTimelineStats(sample.filter((b) => b.isRead), '2027-01-05');
+  assert.equal(tl.hasEnough, true);
+  assert.deepEqual(tl.years, ['2026', '2027']);
+  assert.deepEqual(tl.counts, [2, 0]);
+  assert.equal(tl.latestYear, '2027');
+  // Jan (idx 0): 1 read in 2026 / (1 completed year + 1 current year) = 0.5
+  assert.equal(tl.monthlyAvg[0], 0.5);
+  // Jun (idx 5): 1 read in 2026 / 1 completed year = 1.0
+  assert.equal(tl.monthlyAvg[5], 1.0);
+
+  // Bingo Square 1 falls back to least-explored shelf (Hylle 2: 1/4 vs Hylle 1: 1/2)
+  const exp = computeExpedition(sample, 20, '2027-01-05');
+  const sq1 = exp.bingo.find((b) => b.id === 'untouched-shelf');
+  assert.equal(sq1.title, 'Minst utforskede hylle');
+  assert.match(sq1.description, /Hylle 2/);
+  assert.equal(sq1.candidateBooks.length, 3);
+
+  // Rolling 365-day TBR runway: on 2027-02-01 only Bok C (2026-06-20) is inside 365 days; floor is 6
+  const runwayPool = normalizeCatalog(
+    Array.from({ length: 12 }, (_, i) => ({
+      'Nr.': 100 + i,
+      'Utgavetittel': `Ulest ${i}`,
+      'Hylle / Plassering': 'Hylle X',
+      'Eierstatus': 'Egen',
+      'Lest (avkryss)': false,
+      'Format': 'Paperback',
+    })),
+    'moumi'
+  );
+  const recent8 = normalizeCatalog(
+    Array.from({ length: 8 }, (_, i) => ({
+      'Nr.': 200 + i,
+      'Utgavetittel': `Lest ${i}`,
+      'Hylle / Plassering': 'Hylle X',
+      'Eierstatus': 'Egen',
+      'Lest (avkryss)': true,
+      'Dato lest': `2026-10-0${i + 1}`,
+      'Format': 'Paperback',
+    })),
+    'moumi'
+  );
+  const old5 = normalizeCatalog(
+    Array.from({ length: 5 }, (_, i) => ({
+      'Nr.': 300 + i,
+      'Utgavetittel': `Gammel ${i}`,
+      'Hylle / Plassering': 'Hylle X',
+      'Eierstatus': 'Egen',
+      'Lest (avkryss)': true,
+      'Dato lest': `2025-10-0${i + 1}`,
+      'Format': 'Paperback',
+    })),
+    'moumi'
+  );
+  const ins = computeInsights([...runwayPool, ...recent8, ...old5], 'owned_physical', '2027-01-10');
+  const tbr = ins.find((c) => c.id === 'tbr-runway');
+  assert.ok(tbr, 'tbr-runway insight card should be present');
+  assert.match(tbr.body, /8 bøker i året/, 'Rolling 365-day pace should count only the 8 recent reads');
+});
+
+await test('R3.2: collectReadEventsForCharts expands multi-year readEvents and handles year precision', () => {
+  const sample = normalizeCatalog([
+    {
+      'Nr.': 1,
+      'Utgavetittel': 'Gjenlest bok',
+      'Eierstatus': 'Egen',
+      'Lest (avkryss)': true,
+      'Dato lest': '2026-08-10',
+      'Lese-notat': 'Leseperiode: 2026-08-01-2026-08-10\nLeseperiode: 2024-03-01-2024-03-09',
+    },
+    {
+      'Nr.': 2,
+      'Utgavetittel': 'Bare år',
+      'Eierstatus': 'Egen',
+      'Lest (avkryss)': true,
+      'Dato lest': '2023',
+    },
+  ], 'moumi');
+  const allEvs = collectReadEventsForCharts(sample, { allowYearPrecision: true });
+  assert.equal(allEvs.length, 3, 'Should expand 2 reread events + 1 year-only event');
+  const dayEvs = collectReadEventsForCharts(sample, { allowYearPrecision: false });
+  assert.equal(dayEvs.length, 2, 'Should exclude year-only event when allowYearPrecision=false');
+});
+
+await test('R3.3 & R3.5: http->https coverUrl upgrade and groupReadingLogByYear ordering', () => {
+  const upgraded = normalizeBook({
+    'Nr.': 1,
+    'Utgavetittel': 'CoverTest',
+    'Omslag-URL': 'http://books.google.com/books/content?id=abc',
+    'Eierstatus': 'Egen',
+  }, 0, 'moumi');
+  assert.equal(upgraded.coverUrl, 'https://books.google.com/books/content?id=abc');
+
+  const logBooks = normalizeCatalog([
+    { 'Nr.': 1, 'Utgavetittel': 'Uten dato', 'Eierstatus': 'Egen', 'Lest (avkryss)': true, 'Format': 'Paperback' },
+    { 'Nr.': 2, 'Utgavetittel': 'To tusen tjuefire', 'Eierstatus': 'Egen', 'Lest (avkryss)': true, 'Dato lest': '2024-05-01', 'Format': 'Paperback' },
+    { 'Nr.': 3, 'Utgavetittel': 'To tusen tjueseks', 'Eierstatus': 'Egen', 'Lest (avkryss)': true, 'Dato lest': '2026-11-12', 'Lese-notat': 'Leseperiode: 2026-11-01-2026-11-12\nLeseperiode: 2023-02-01-2023-02-04', 'Format': 'Paperback' },
+  ], 'moumi');
+  const log = groupReadingLogByYear(logBooks, 'owned_physical');
+  assert.equal(log.totalEntries, 4);
+  assert.deepEqual(log.groups.map((g) => g.label), ['2026', '2024', '2023', 'Uten dato']);
 });
 
 console.log(`\nALL ${passed} TESTS PASSED.`);

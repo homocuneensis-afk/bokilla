@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/styles.css?v=12" />
+  <link rel="stylesheet" href="./css/styles.css?v=13" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" integrity="sha384-vsrfeLOOY6KuIYKDlmVH5UiBmgIdB1oEf7p01YgWHuqmOHfZr374+odEv96n9tNC" crossorigin="anonymous" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" integrity="sha384-lQXOAyZwHXE55JFyrOMB7nY2Wv+m5ZWNtJcHrd1rceRQXAYNLak8ukN5TjBTcIwz" crossorigin="anonymous" defer></script>
 </head>
@@ -438,6 +438,18 @@
             <div id="editorial-mood-matrix"></div>
           </article>
         </section>
+
+        <!-- Yearly Reading Log -->
+        <section class="section-block" id="reading-log-section">
+          <div class="section-head">
+            <div>
+              <h3>Leselogg per år</h3>
+              <p class="muted">Alle registrerte lesinger fordelt på år. Klikk på et år for å åpne listen, eller på en bok for detaljer.</p>
+            </div>
+            <span class="section-meta" id="reading-log-meta"></span>
+          </div>
+          <div id="reading-log-list" class="reading-log-list"></div>
+        </section>
       </main>
 
       <!-- VIEW 3: BIBLIOTEKET -->
@@ -474,6 +486,14 @@
           <select id="filter-language" aria-label="Utgavespråk"><option value="">Alle utgavespråk</option></select>
           <select id="filter-country" aria-label="Opprinnelsesland"><option value="">Alle land</option></select>
           <select id="filter-gender" aria-label="Forfatterkjønn"><option value="">Alle kjønn</option></select>
+          <select id="filter-status" aria-label="Status eller samboer">
+            <option value="">Alle statuser</option>
+            <option value="reading-paused">Leser nå / På pause</option>
+            <option value="dnf">Ikke lest ferdig (DNF)</option>
+            <option value="partner-read">Lest av samboer</option>
+            <option value="partner-4plus">4–5 ★ fra samboer</option>
+            <option value="both-read">Lest av begge</option>
+          </select>
           <select id="filter-sort" aria-label="Sortering">
             <option value="nr-asc">Nr. (stigende)</option>
             <option value="title-asc">Tittel (A–Å)</option>
@@ -481,6 +501,7 @@
             <option value="year-desc">Nyeste utgivelse</option>
             <option value="dateRead-desc">Sist lest</option>
             <option value="rating-desc">Høyest vurdering</option>
+            <option value="partnerRating-desc">Samboers vurdering</option>
             <option value="pages-asc">Kortest først</option>
           </select>
           <button id="btn-clear-filters" class="btn btn--ghost btn--sm" type="button">Nullstill</button>
@@ -623,6 +644,6 @@
   <!-- Toast Stack -->
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
-  <script type="module" src="./js/app.js?v=12"></script>
+  <script type="module" src="./js/app.js?v=13"></script>
 </body>
 </html>

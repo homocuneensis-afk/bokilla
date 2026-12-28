@@ -2,5 +2,9 @@
   "name": "bokilla",
   "private": true,
   "type": "module",
-  "description": "Bokilla — personlig boksalong, innsiktsmotor og ekspedisjonskart koblet til Google Sheets"
+  "description": "Bokilla — personlig boksalong, innsiktsmotor og ekspedisjonskart koblet til Google Sheets",
+  "scripts": {
+    "test": "node scripts/test_bokilla.mjs",
+    "smoke": "node scripts/smoke_cdp.mjs"
+  }
 }

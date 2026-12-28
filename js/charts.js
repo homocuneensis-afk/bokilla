@@ -4,8 +4,8 @@
  * Origin Countries, Translation Bridge, 17-Shelf Exploration Map & Mood×Tempo Matrix.
  */
 
-import { filterByScope, getShelfStats, getTopAuthorsStats } from './insights.js?v=12';
-import { formatMoodLabel, formatTempoLabel } from './normalize.js?v=12';
+import { filterByScope, getShelfStats, getTopAuthorsStats } from './insights.js?v=13';
+import { formatMoodLabel, formatTempoLabel, getTodayOsloISO } from './normalize.js?v=13';
 
 const chartRegistry = new Map();
 
@@ -187,18 +187,27 @@ export function renderInsightsVisuals(allBooks, scope, callbacks = {}) {
   renderReadingRhythmPanel(readBooks);
 }
 
-function renderTimelineChart(readBooks, pal, onFilterYear) {
+export function collectReadEventsForCharts(readBooks, { allowYearPrecision = true } = {}) {
   const events = [];
-  for (const b of readBooks) {
-    const evs = b.readEvents && b.readEvents.length ? b.readEvents : (b.dateRead ? [{ endDate: b.dateRead, precision: b.dateReadPrecision }] : []);
+  for (const b of readBooks || []) {
+    const evs = b.readEvents && b.readEvents.length
+      ? b.readEvents
+      : (b.dateRead ? [{ endDate: b.dateRead, precision: b.dateReadPrecision }] : []);
     for (const ev of evs) {
-      if (ev.endDate) events.push({ book: b, endDate: ev.endDate, precision: ev.precision });
+      if (!ev.endDate) continue;
+      if (!allowYearPrecision && ev.precision === 'year') continue;
+      events.push({ book: b, endDate: ev.endDate, precision: ev.precision || null });
     }
   }
-  const hasEnough = events.length >= 2;
-  setEmptyState('chart-timeline-card', !hasEnough, 'Trenger minst 2 leste bøker med «Dato lest» for å vise lesetidslinje.');
-  setEmptyState('chart-timeline-months-card', !hasEnough, 'Trenger minst 2 daterte lesinger for å vise månedsmønster.');
-  if (!hasEnough) return;
+  return events;
+}
+
+export function computeTimelineStats(readBooks, todayISO = getTodayOsloISO()) {
+  const events = collectReadEventsForCharts(readBooks, { allowYearPrecision: true });
+  if (events.length < 2) return { hasEnough: false };
+
+  const currentYear = Number(todayISO.slice(0, 4));
+  const currentMonthIdx = Math.max(0, Math.min(11, Number(todayISO.slice(5, 7)) - 1));
 
   const yearMap = new Map();
   for (const ev of events) {
@@ -206,7 +215,7 @@ function renderTimelineChart(readBooks, pal, onFilterYear) {
     yearMap.set(y, (yearMap.get(y) || 0) + 1);
   }
   const minY = Math.min(...yearMap.keys());
-  const maxY = Math.max(...yearMap.keys());
+  const maxY = Math.max(...yearMap.keys(), currentYear);
   const years = [];
   for (let y = minY; y <= maxY; y++) years.push(String(y));
   const counts = years.map((y) => yearMap.get(Number(y)) || 0);
@@ -215,24 +224,43 @@ function renderTimelineChart(readBooks, pal, onFilterYear) {
     return Number((slice.reduce((s, v) => s + v, 0) / slice.length).toFixed(1));
   });
 
-  // Monthly breakdown for most recent active year vs average per year
-  const monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Des'];
-  const latestYear = years[years.length - 1];
+  const latestYear = String(maxY);
+  const latestYearNum = Number(latestYear);
   const monthlyLatest = new Array(12).fill(0);
   const monthlySum = new Array(12).fill(0);
-  const distinctDayYears = new Set();
+  const completedDayYears = new Set();
+
   for (const ev of events) {
     if (ev.precision === 'year') continue;
-    const yr = ev.endDate.slice(0, 4);
-    distinctDayYears.add(yr);
+    const yrNum = Number(ev.endDate.slice(0, 4));
     const mIdx = Number(ev.endDate.slice(5, 7)) - 1;
-    if (mIdx >= 0 && mIdx < 12) {
+    if (mIdx < 0 || mIdx >= 12) continue;
+    if (yrNum === latestYearNum) monthlyLatest[mIdx]++;
+    if (yrNum < currentYear) {
+      completedDayYears.add(yrNum);
       monthlySum[mIdx]++;
-      if (yr === latestYear) monthlyLatest[mIdx]++;
+    } else if (yrNum === currentYear && mIdx <= currentMonthIdx) {
+      monthlySum[mIdx]++;
     }
   }
-  const numYears = Math.max(1, distinctDayYears.size);
-  const monthlyAvg = monthlySum.map((v) => Number((v / numYears).toFixed(1)));
+  const monthlyAvg = monthlySum.map((v, mIdx) => {
+    const denom = mIdx <= currentMonthIdx
+      ? Math.max(1, completedDayYears.size + 1)
+      : Math.max(1, completedDayYears.size);
+    return Number((v / denom).toFixed(1));
+  });
+
+  return { hasEnough: true, years, counts, movingAvg, latestYear, monthlyLatest, monthlyAvg };
+}
+
+function renderTimelineChart(readBooks, pal, onFilterYear, todayISO = getTodayOsloISO()) {
+  const stats = computeTimelineStats(readBooks, todayISO);
+  setEmptyState('chart-timeline-card', !stats.hasEnough, 'Trenger minst 2 leste bøker med «Dato lest» for å vise lesetidslinje.');
+  setEmptyState('chart-timeline-months-card', !stats.hasEnough, 'Trenger minst 2 daterte lesinger for å vise månedsmønster.');
+  if (!stats.hasEnough) return;
+
+  const { years, counts, movingAvg, latestYear, monthlyLatest, monthlyAvg } = stats;
+  const monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Des'];
 
   const opts = baseChartOptions(pal, {
     onBarClick: (label) => {
@@ -328,9 +356,12 @@ function renderGenderCharts(scoped, readBooks, pal, onFilterGender) {
     { key: 'sommer', label: 'Sommer', months: [6, 7, 8] },
     { key: 'host', label: 'Høst', months: [9, 10, 11] },
   ];
-  const datedKM = readBooks.filter((b) => b.dateRead && b.dateReadPrecision !== 'year' && (b.gender === 'Kvinne' || b.gender === 'Mann'));
-  setEmptyState('chart-gender-season-card', datedKM.length < 2, 'Trenger minst 2 daterte bøker med kjønn for sesonggraf.');
-  if (datedKM.length >= 2) {
+  const genderEvents = collectReadEventsForCharts(
+    readBooks.filter((b) => b.gender === 'Kvinne' || b.gender === 'Mann'),
+    { allowYearPrecision: false }
+  );
+  setEmptyState('chart-gender-season-card', genderEvents.length < 2, 'Trenger minst 2 daterte bøker med kjønn for sesonggraf.');
+  if (genderEvents.length >= 2) {
     mountChart('chart-gender-season', {
       type: 'bar',
       data: {
@@ -338,13 +369,13 @@ function renderGenderCharts(scoped, readBooks, pal, onFilterGender) {
         datasets: [
           {
             label: 'Kvinne',
-            data: seasons.map((s) => datedKM.filter((b) => b.gender === 'Kvinne' && s.months.includes(Number(b.dateRead.slice(5, 7)))).length),
+            data: seasons.map((s) => genderEvents.filter((ev) => ev.book.gender === 'Kvinne' && s.months.includes(Number(ev.endDate.slice(5, 7)))).length),
             backgroundColor: pal.terra,
             borderRadius: 4,
           },
           {
             label: 'Mann',
-            data: seasons.map((s) => datedKM.filter((b) => b.gender === 'Mann' && s.months.includes(Number(b.dateRead.slice(5, 7)))).length),
+            data: seasons.map((s) => genderEvents.filter((ev) => ev.book.gender === 'Mann' && s.months.includes(Number(ev.endDate.slice(5, 7)))).length),
             backgroundColor: pal.accent,
             borderRadius: 4,
           },
@@ -668,14 +699,21 @@ function renderSubthemePanel(scoped, onSearchText) {
 }
 
 function renderBookAgeChart(readBooks, pal, onOpenBook) {
-  const pts = readBooks
-    .filter((b) => b.dateRead && b.dateReadPrecision !== 'year' && b.year && b.year >= 1400 && b.year <= 2030)
-    .map((b) => ({
-      x: Number(b.dateRead.slice(0, 4)) + (Number(b.dateRead.slice(5, 7)) - 1) / 12,
-      y: b.year,
-      label: `${b.editionTitle || b.originalTitle} (${b.year}, lest ${b.dateRead})`,
-      book: b,
-    }));
+  const events = collectReadEventsForCharts(
+    readBooks.filter((b) => b.year && b.year >= 1400 && b.year <= 2030),
+    { allowYearPrecision: true }
+  );
+  const pts = events.map((ev) => {
+    const yr = Number(ev.endDate.slice(0, 4));
+    const x = ev.precision === 'year' ? yr + 0.5 : yr + (Number(ev.endDate.slice(5, 7)) - 1) / 12;
+    const dateLabel = ev.precision === 'year' ? String(yr) : ev.endDate;
+    return {
+      x,
+      y: ev.book.year,
+      label: `${ev.book.editionTitle || ev.book.originalTitle} (${ev.book.year}, lest ${dateLabel})`,
+      book: ev.book,
+    };
+  });
   setEmptyState('chart-age-card', pts.length < 3, 'Trenger minst 3 daterte bøker med utgivelsesår for å vise grafen.');
   if (pts.length < 3) return;
 
@@ -712,14 +750,17 @@ function renderBookAgeChart(readBooks, pal, onOpenBook) {
 }
 
 function renderLanguageJourneyChart(readBooks, scoped, pal) {
-  const dated = readBooks.filter((b) => b.dateRead && b.editionLanguage && b.editionLanguage !== 'Ukjent');
-  setEmptyState('chart-lang-journey-card', dated.length < 3, 'Trenger minst 3 daterte leste bøker med utgavespråk.');
-  if (dated.length < 3) return;
+  const langEvents = collectReadEventsForCharts(
+    readBooks.filter((b) => b.editionLanguage && b.editionLanguage !== 'Ukjent'),
+    { allowYearPrecision: true }
+  );
+  setEmptyState('chart-lang-journey-card', langEvents.length < 3, 'Trenger minst 3 daterte leste bøker med utgavespråk.');
+  if (langEvents.length < 3) return;
 
-  const years = [...new Set(dated.map((b) => b.dateRead.slice(0, 4)))].sort();
+  const years = [...new Set(langEvents.map((ev) => ev.endDate.slice(0, 4)))].sort();
   const langCounts = new Map();
-  for (const b of dated) {
-    const l = b.editionLanguage.split('/')[0].trim();
+  for (const ev of langEvents) {
+    const l = ev.book.editionLanguage.split('/')[0].trim();
     langCounts.set(l, (langCounts.get(l) || 0) + 1);
   }
   const topLangs = [...langCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map((e) => e[0]);
@@ -731,7 +772,7 @@ function renderLanguageJourneyChart(readBooks, scoped, pal) {
       labels: years,
       datasets: topLangs.map((lang, idx) => ({
         label: lang,
-        data: years.map((yr) => dated.filter((b) => b.dateRead.startsWith(yr) && b.editionLanguage.startsWith(lang)).length),
+        data: years.map((yr) => langEvents.filter((ev) => ev.endDate.startsWith(yr) && ev.book.editionLanguage.split('/')[0].trim() === lang).length),
         backgroundColor: colors[idx % colors.length],
         borderRadius: 4,
       })),

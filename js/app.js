@@ -23,9 +23,9 @@ import {
   PRESET_TEMPOS,
   bookToRawRow,
   buildExpectedRaw,
-} from './normalize.js?v=12';
-import { createCoverElement } from './covers.js?v=12';
-import { Store, isValidAppsScriptUrl, encodeConnectHash } from './sync.js?v=12';
+} from './normalize.js?v=13';
+import { createCoverElement } from './covers.js?v=13';
+import { Store, isValidAppsScriptUrl, encodeConnectHash } from './sync.js?v=13';
 import {
   computeInsights,
   computeExpedition,
@@ -33,18 +33,19 @@ import {
   pickTonightBooks,
   getCleanupItems,
   detectColumnMisalignment,
-} from './insights.js?v=12';
-import { renderInsightsVisuals, renderHouseholdComparisonPanel } from './charts.js?v=12';
+  groupReadingLogByYear,
+} from './insights.js?v=13';
+import { renderInsightsVisuals, renderHouseholdComparisonPanel } from './charts.js?v=13';
 import {
   searchBooksOnline,
   lookupAuthorWikidata,
   findDuplicates,
   startBarcodeScanner,
-} from './lookup.js?v=12';
-import { getCurrentSeason, getVibeRecommendations } from './vibes.js?v=12';
-import { BookWheel, buildWheelCandidates } from './wheel.js?v=12';
+} from './lookup.js?v=13';
+import { getCurrentSeason, getVibeRecommendations } from './vibes.js?v=13';
+import { BookWheel, buildWheelCandidates } from './wheel.js?v=13';
 
-const APP_VERSION = 'v3.3 (build 12)';
+const APP_VERSION = 'v3.4 (build 13)';
 const HEALED_KEY = `bokilla_healed_${APP_VERSION}`;
 
 const VIEW_TITLES = {
@@ -59,7 +60,7 @@ const nbCollator = new Intl.Collator('nb', { sensitivity: 'base', numeric: true 
 const osloTimeFmt = new Intl.DateTimeFormat('nb-NO', { timeZone: 'Europe/Oslo', hour: '2-digit', minute: '2-digit' });
 
 const DEFAULT_FILTERS = {
-  shelf: '', genre: '', language: '', country: '', gender: '',
+  shelf: '', genre: '', language: '', country: '', gender: '', status: '',
   year: '', decade: null, origLang: '', mood: '', tempo: '', reader: '',
 };
 
@@ -345,6 +346,9 @@ function populateDynamicFacets() {
   fillSelect('filter-country', facets.countries, 'Alle land', state.filters.country);
   fillSelect('filter-gender', facets.genders, 'Alle kjønn', state.filters.gender);
 
+  const statusSel = document.getElementById('filter-status');
+  if (statusSel) statusSel.value = state.filters.status || '';
+
   const sortSel = document.getElementById('filter-sort');
   if (sortSel) sortSel.value = state.sort;
 
@@ -382,6 +386,13 @@ function updateProfileUI() {
   if (partnerChip) partnerChip.textContent = `${PROFILES[partner].shortName}s favoritter ★`;
   const wheelOpt = document.getElementById('wheel-opt-partner');
   if (wheelOpt) wheelOpt.textContent = `Anbefalt av ${PROFILES[partner].shortName} (4–5 ★)`;
+  const pShort = PROFILES[partner].shortName;
+  const optPRead = document.querySelector('#filter-status option[value="partner-read"]');
+  if (optPRead) optPRead.textContent = `Lest av ${pShort}`;
+  const optP4 = document.querySelector('#filter-status option[value="partner-4plus"]');
+  if (optP4) optP4.textContent = `4–5 ★ fra ${pShort}`;
+  const optPSort = document.querySelector('#filter-sort option[value="partnerRating-desc"]');
+  if (optPSort) optPSort.textContent = `${pShort}s vurdering`;
 }
 
 let warnedMisalignment = false;
@@ -892,6 +903,52 @@ function renderInsightsView() {
     onSearchAuthor: (name) => jump({ search: name }),
     onSearchText: (q) => jump({ search: q }),
   });
+  renderReadingLog(viewBooks, scope);
+}
+
+function renderReadingLog(viewBooks, scope) {
+  const listEl = document.getElementById('reading-log-list');
+  const metaEl = document.getElementById('reading-log-meta');
+  if (!listEl) return;
+  const log = groupReadingLogByYear(viewBooks, scope);
+  if (metaEl) metaEl.textContent = `${log.totalEntries} ${log.totalEntries === 1 ? 'lesing' : 'lesinger'}`;
+  if (!log.groups.length) {
+    listEl.innerHTML = '<div class="panel-card"><p class="muted">Ingen leste bøker i dette utvalget ennå.</p></div>';
+    return;
+  }
+  listEl.innerHTML = log.groups
+    .map((grp, idx) => `
+      <details class="reading-log-year"${idx === 0 && grp.year !== null ? ' open' : ''}>
+        <summary class="reading-log-year__head">
+          <span>${esc(grp.label)}</span>
+          <span class="muted">${grp.items.length} ${grp.items.length === 1 ? 'bok' : 'bøker'}</span>
+        </summary>
+        <div class="reading-log-year__items">
+          ${grp.items.map((item) => {
+            const title = getDisplayTitle(item.book);
+            const author = item.book.author || item.book.authorSorted || 'Ukjent forfatter';
+            const readerBadge = item.readerKey ? ` · ${esc(PROFILES[item.readerKey]?.shortName || item.readerKey)}` : '';
+            const dateText = !item.endDate ? 'Uten dato' : (item.precision === 'year' ? item.endDate.slice(0, 4) : item.endDate);
+            const ratingText = item.rating ? formatStars(item.rating) : '';
+            return `<button type="button" class="reading-log-row" data-nr="${item.nr}">
+              <span class="reading-log-row__main">
+                <span class="reading-log-row__title">${esc(title)}</span>
+                <span class="reading-log-row__sub">${esc(author)}${readerBadge}</span>
+              </span>
+              <span class="reading-log-row__meta">
+                <span>${esc(dateText)}</span>
+                ${ratingText ? `<span style="color:var(--gold)">${esc(ratingText)}</span>` : ''}
+              </span>
+            </button>`;
+          }).join('')}
+        </div>
+      </details>
+    `)
+    .join('');
+
+  listEl.querySelectorAll('.reading-log-row').forEach((btn) => {
+    btn.addEventListener('click', () => openDrawer(Number(btn.dataset.nr)));
+  });
 }
 
 function jumpToLibrary(opts = {}) {
@@ -902,6 +959,7 @@ function jumpToLibrary(opts = {}) {
     language: opts.language || '',
     country: opts.country || '',
     gender: opts.gender || '',
+    status: opts.status || '',
     year: opts.year || '',
     decade: opts.decade !== undefined ? opts.decade : null,
     origLang: opts.origLang || '',
@@ -947,6 +1005,14 @@ function getFilteredLibraryBooks() {
   if (state.filters.language) list = list.filter((b) => b.editionLanguage === state.filters.language);
   if (state.filters.country) list = list.filter((b) => b.country === state.filters.country);
   if (state.filters.gender) list = list.filter((b) => b.gender === state.filters.gender);
+  if (state.filters.status) {
+    const st = state.filters.status;
+    if (st === 'reading-paused') list = list.filter((b) => isReadingNow(b) || isPausedReading(b));
+    else if (st === 'dnf') list = list.filter((b) => (b.readStatus || '').trim().toLowerCase() === 'ikke lest ferdig (dnf)');
+    else if (st === 'partner-read') list = list.filter((b) => Boolean(b.partner?.isRead));
+    else if (st === 'partner-4plus') list = list.filter((b) => Boolean(b.partner?.isRead && b.partner.rating !== null && b.partner.rating >= 4));
+    else if (st === 'both-read') list = list.filter((b) => Boolean(b.readers?.moumi?.isRead && b.readers?.boubi?.isRead));
+  }
   if (state.filters.origLang) list = list.filter((b) => b.originalLanguage === state.filters.origLang);
   if (state.filters.mood) list = list.filter((b) => b.moods.includes(state.filters.mood));
   if (state.filters.tempo) list = list.filter((b) => b.tempo === state.filters.tempo);
@@ -974,6 +1040,11 @@ function getFilteredLibraryBooks() {
     if (s === 'year-desc') return (b.year || 0) - (a.year || 0);
     if (s === 'dateRead-desc') return (b.dateRead || '').localeCompare(a.dateRead || '');
     if (s === 'rating-desc') return (b.rating || 0) - (a.rating || 0);
+    if (s === 'partnerRating-desc') {
+      return ((b.partner?.rating || 0) - (a.partner?.rating || 0)) ||
+        (Number(Boolean(b.partner?.isRead)) - Number(Boolean(a.partner?.isRead))) ||
+        nbCollator.compare(getDisplayTitle(a), getDisplayTitle(b));
+    }
     if (s === 'pages-asc') return (a.pages || 99999) - (b.pages || 99999);
     return a.nr - b.nr;
   });
@@ -1005,20 +1076,23 @@ function buildDuplicateWorkCounts(books) {
 function createBookCard(book, { extraButton = null, dupCounts = null } = {}) {
   const card = document.createElement('article');
   card.className = 'book-card';
-  card.tabIndex = 0;
-  card.setAttribute('role', 'button');
-  card.setAttribute('aria-label', `${getDisplayTitle(book)} av ${book.author || book.authorSorted || 'ukjent forfatter'}`);
-  card.appendChild(createCoverElement(book, { size: 'md' }));
+
+  const main = document.createElement('div');
+  main.className = 'book-card__main';
+  main.tabIndex = 0;
+  main.setAttribute('role', 'button');
+  main.setAttribute('aria-label', `${getDisplayTitle(book)} av ${book.author || book.authorSorted || 'ukjent forfatter'}`);
+  main.appendChild(createCoverElement(book, { size: 'md' }));
 
   const title = document.createElement('div');
   title.className = 'book-card__title';
   title.textContent = getDisplayTitle(book);
-  card.appendChild(title);
+  main.appendChild(title);
 
   const author = document.createElement('div');
   author.className = 'book-card__author';
   author.textContent = book.author || book.authorSorted || 'Ukjent forfatter';
-  card.appendChild(author);
+  main.appendChild(author);
 
   const meta = document.createElement('div');
   meta.className = 'book-card__meta';
@@ -1039,7 +1113,7 @@ function createBookCard(book, { extraButton = null, dupCounts = null } = {}) {
     statusHtml = `<span class="status-tag">${esc(book.pages ? `${book.pages} s` : (book.year || 'Ulest'))}</span>`;
   }
   meta.innerHTML = statusHtml + `<span>${esc(book.shelf ? book.shelf.split('(')[0].trim() : '')}</span>`;
-  card.appendChild(meta);
+  main.appendChild(meta);
 
   if (book.partner && book.partnerProfile) {
     const pShort = PROFILES[book.partnerProfile]?.shortName || '';
@@ -1047,12 +1121,12 @@ function createBookCard(book, { extraButton = null, dupCounts = null } = {}) {
       const pTag = document.createElement('span');
       pTag.className = 'partner-tag partner-tag--reading';
       pTag.textContent = `${pShort} leser nå${book.partner.isRead ? ' ↻' : ''}`;
-      card.appendChild(pTag);
+      main.appendChild(pTag);
     } else if (book.partner.isRead) {
       const pTag = document.createElement('span');
       pTag.className = 'partner-tag';
       pTag.textContent = `${pShort}: ✓${book.partner.rating ? ` ${formatStars(book.partner.rating)}` : ''}`;
-      card.appendChild(pTag);
+      main.appendChild(pTag);
     }
   }
 
@@ -1063,9 +1137,11 @@ function createBookCard(book, { extraButton = null, dupCounts = null } = {}) {
       const langTag = document.createElement('span');
       langTag.className = 'partner-tag';
       langTag.textContent = edLang;
-      card.appendChild(langTag);
+      main.appendChild(langTag);
     }
   }
+
+  card.appendChild(main);
 
   if (extraButton) {
     const btn = document.createElement('button');
@@ -1079,8 +1155,11 @@ function createBookCard(book, { extraButton = null, dupCounts = null } = {}) {
     card.appendChild(btn);
   }
 
-  card.addEventListener('click', () => openDrawer(book.nr));
-  card.addEventListener('keydown', (e) => {
+  card.addEventListener('click', (e) => {
+    if (e.target.closest('button')) return;
+    openDrawer(book.nr);
+  });
+  main.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       openDrawer(book.nr);
@@ -1106,6 +1185,17 @@ function renderActiveFilterChips() {
   if (state.filters.origLang) chips.push({ key: 'origLang', label: `Original: ${state.filters.origLang}` });
   if (state.filters.mood) chips.push({ key: 'mood', label: `Stemning: ${formatMoodLabel(state.filters.mood)}` });
   if (state.filters.tempo) chips.push({ key: 'tempo', label: `Tempo: ${formatTempoLabel(state.filters.tempo)}` });
+  if (state.filters.status) {
+    const partnerShort = PROFILES[store.getActiveProfile() === 'moumi' ? 'boubi' : 'moumi']?.shortName || 'samboer';
+    const STATUS_LABELS = {
+      'reading-paused': 'Status: Leser nå / På pause',
+      'dnf': 'Status: DNF',
+      'partner-read': `Lest av ${partnerShort}`,
+      'partner-4plus': `4–5 ★ fra ${partnerShort}`,
+      'both-read': 'Lest av begge',
+    };
+    chips.push({ key: 'status', label: STATUS_LABELS[state.filters.status] || state.filters.status });
+  }
   if (state.search) chips.push({ key: 'search', label: `Søk: "${state.search}"` });
 
   wrap.innerHTML = '';
@@ -1126,6 +1216,7 @@ function renderActiveFilterChips() {
         state.filters[ch.key] = '';
       }
       saveUiState();
+      populateDynamicFacets();
       renderLibrary();
     });
     wrap.appendChild(btn);
@@ -1657,14 +1748,26 @@ function openFinishModal(book) {
         dirty,
         book.editionTitle || book.originalTitle,
         { finishTransition: true, startDate: book.dateStarted || '', endDate: chosenDate, explicitReread: Boolean(book.isRead) },
-        Object.keys(expectedRaw).length ? { expectedRaw } : {}
+        { queueOffline: true, ...(Object.keys(expectedRaw).length ? { expectedRaw } : {}) }
       );
       if (res && res.ok) {
         closeModal();
-        showToast(`«${getDisplayTitle(book)}» markert som lest!`, 'success', {
-          label: 'Angre',
-          onClick: () => store.patchBook(res.newNr ?? book.nr, prevSnapshot, book.editionTitle || book.originalTitle),
-        });
+        showToast(
+          res.queued
+            ? `«${getDisplayTitle(book)}» markert som lest (lagt i offline-kø).`
+            : `«${getDisplayTitle(book)}» markert som lest!`,
+          res.queued ? 'info' : 'success',
+          {
+            label: 'Angre',
+            onClick: () => store.patchBook(
+              res.newNr ?? book.nr,
+              prevSnapshot,
+              book.editionTitle || book.originalTitle,
+              null,
+              { queueOffline: true }
+            ),
+          }
+        );
       } else {
         submitBtn.disabled = false;
         submitBtn.textContent = 'Lagre ferdiglest ✓';
@@ -1879,7 +1982,7 @@ function openEditModal(book) {
     ['pages', 'Sidetall', 'number', { min: 1, max: 10000, step: 1 }],
     ['format', 'Format', 'select', FORMAT_OPTS],
     ['isbn', 'ISBN', 'text'],
-    ['coverUrl', 'Omslag-URL (https://)', 'url'],
+    ['coverUrl', 'Omslag-URL (http/https)', 'url'],
     ['tagsRaw', 'Tags / Stemning (felles)', 'text'],
     ['notes', 'Notater / Beskrivelse (felles)', 'textarea'],
   ];
@@ -1912,10 +2015,28 @@ function openEditModal(book) {
       personalFields.map(renderField).join('') +
       `<h4 class="form-section-title span-2">Felles bokinformasjon (deles av Moumi &amp; Boubi)</h4>` +
       sharedFields.map(renderField).join('') +
+      `<div id="edit-loan-fields" class="span-2 form-grid"${book.ownerStatus.toLowerCase() === 'utlånt' ? '' : ' hidden'}>
+        <label>Utlånt til (navn)<input name="loanBorrower" type="text" list="borrower-datalist" value="${esc(book.loanedTo || '')}" placeholder="F.eks. Marte" /></label>
+        <label>Dato utlånt<input name="loanDate" type="date" value="${esc(book.loanDate || getTodayOsloISO())}" /></label>
+        <label class="span-2">Utlånskommentar (valgfritt)<input name="loanNote" type="text" value="${esc(book.loanNote || '')}" placeholder="F.eks. Lånt på hyttetur" /></label>
+      </div>` +
       `<div class="span-2 form-actions"><button type="button" class="btn btn--ghost" id="btn-cancel-edit">Avbryt</button><button type="submit" class="btn btn--primary" id="btn-submit-edit">Lagre endringer</button></div>`;
 
     const isReadInput = form.querySelector('input[name="isRead"]');
     const statusSelect = form.querySelector('select[name="readStatus"]');
+    const ownerSelect = form.querySelector('select[name="ownerStatus"]');
+    const loanBox = form.querySelector('#edit-loan-fields');
+    const borrowerInput = form.querySelector('input[name="loanBorrower"]');
+    const loanDateInput = form.querySelector('input[name="loanDate"]');
+    const loanNoteInput = form.querySelector('input[name="loanNote"]');
+    const syncLoanVisibility = () => {
+      const isLoaned = ownerSelect?.value === 'Utlånt';
+      if (loanBox) loanBox.hidden = !isLoaned;
+      if (borrowerInput) borrowerInput.required = isLoaned;
+    };
+    ownerSelect?.addEventListener('change', syncLoanVisibility);
+    syncLoanVisibility();
+
     if (isReadInput && statusSelect) {
       statusSelect.addEventListener('change', () => {
         const v = statusSelect.value;
@@ -1932,16 +2053,46 @@ function openEditModal(book) {
     form.querySelector('#btn-cancel-edit').addEventListener('click', () => closeModal());
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
+      const effStart = form.querySelector('[name="dateStarted"]').value.trim();
+      const effRead = form.querySelector('[name="dateRead"]').value.trim();
+      const curStatus = (statusSelect?.value || '').trim().toLowerCase();
+      if (effStart && effRead && effStart > effRead && curStatus !== 'leser nå' && curStatus !== 'på pause') {
+        showToast('«Dato startet» kan ikke være etter «Dato lest».', 'error');
+        form.querySelector('[name="dateStarted"]').focus();
+        return;
+      }
+
       const dirty = {};
       if (isReadInput && isReadInput.checked !== Boolean(book.isRead)) {
         dirty.isRead = isReadInput.checked;
       }
       for (const [k, , type] of editable) {
-        const rawNew = form.querySelector(`[name="${k}"]`).value.trim();
+        let rawNew = form.querySelector(`[name="${k}"]`).value.trim();
+        if (k === 'coverUrl') rawNew = rawNew.replace(/^http:\/\//i, 'https://');
         const prev = book[k] === null || book[k] === undefined ? '' : String(book[k]).trim();
         if (rawNew !== prev) {
           dirty[k] = type === 'number' ? (rawNew === '' ? '' : Number(rawNew)) : rawNew;
         }
+      }
+      const nextOwner = (ownerSelect?.value || '').trim();
+      if (nextOwner === 'Utlånt') {
+        const bName = (borrowerInput?.value || '').trim();
+        if (!bName) {
+          showToast('Skriv inn hvem boka er utlånt til.', 'error');
+          borrowerInput?.focus();
+          return;
+        }
+        const nextLoanRaw = formatLoanString(
+          bName,
+          loanDateInput?.value || getTodayOsloISO(),
+          (loanNoteInput?.value || '').trim()
+        );
+        if (nextLoanRaw !== (book.loanRaw || '')) {
+          dirty.loanRaw = nextLoanRaw;
+        }
+      } else {
+        if (book.loanRaw) dirty.loanRaw = '';
+        if (/^utlånt\s*:/i.test(book.rawLoanOrTable || '')) dirty.rawLoanOrTable = '';
       }
       if (!Object.keys(dirty).length) {
         closeModal();
@@ -2330,7 +2481,7 @@ function bindLookupAndAddForm() {
         pages: fd.get('pages') ? Number(fd.get('pages')) : '',
         format: String(fd.get('format') || 'Paperback'),
         isbn: String(fd.get('isbn') || '').trim(),
-        coverUrl: String(fd.get('coverUrl') || '').trim(),
+        coverUrl: String(fd.get('coverUrl') || '').trim().replace(/^http:\/\//i, 'https://'),
         notes: String(fd.get('notes') || '').trim(),
         onReadingTable: Boolean(fd.get('addToTable')),
       };
@@ -2394,7 +2545,29 @@ function wireEvents() {
   });
 
   window.addEventListener('keydown', (e) => {
-    if (e.key === '/' && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA') {
+    if (e.key === 'Tab') {
+      const trapRoot = !document.getElementById('modal-backdrop').hidden
+        ? document.querySelector('#modal-backdrop .modal')
+        : (!document.getElementById('drawer-backdrop').hidden ? document.querySelector('#drawer-backdrop .drawer') : null);
+      if (trapRoot) {
+        const focusables = [...trapRoot.querySelectorAll(
+          'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])'
+        )].filter((el) => !el.hidden && !el.closest('[hidden]') && el.getClientRects().length > 0);
+        if (!focusables.length) {
+          e.preventDefault();
+        } else {
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (e.shiftKey && (document.activeElement === first || !trapRoot.contains(document.activeElement))) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && (document.activeElement === last || !trapRoot.contains(document.activeElement))) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      }
+    } else if (e.key === '/' && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA') {
       e.preventDefault();
       searchInput.focus();
     } else if (e.key === 'Escape') {
@@ -2419,11 +2592,13 @@ function wireEvents() {
     ['filter-language', 'language'],
     ['filter-country', 'country'],
     ['filter-gender', 'gender'],
+    ['filter-status', 'status'],
   ]) {
     document.getElementById(id).addEventListener('change', (e) => {
       state.filters[key] = e.target.value;
       state.libraryLimit = 240;
       saveUiState();
+      populateDynamicFacets();
       renderLibrary();
     });
   }

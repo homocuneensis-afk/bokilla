@@ -4,8 +4,8 @@
  * calendar-year boundary predicates for Hylle-bingo squares 1, 4, and 9.
  */
 
-import { getTodayOsloISO, findDuplicateNumbers, isValidOwnerStatus, isSuggestionEligible, isPausedReading, PROFILES } from './normalize.js?v=12';
-import { MOOD_TO_VIBE, TEMPO_TO_VIBE, profileBookVibe } from './vibes.js?v=12';
+import { getTodayOsloISO, findDuplicateNumbers, isValidOwnerStatus, isSuggestionEligible, isPausedReading, PROFILES } from './normalize.js?v=13';
+import { MOOD_TO_VIBE, TEMPO_TO_VIBE, profileBookVibe } from './vibes.js?v=13';
 
 export function filterByScope(books, scope = 'owned_physical') {
   return books.filter((b) => {
@@ -377,9 +377,26 @@ export function computeInsights(allBooks, scope = 'owned_physical', todayISO = g
     }
   }
 
-  // 9. Del 6: TBR-rullebane (motivational runway)
-  const datedThisOrLastYear = readBooks.filter((b) => b.dateRead && Number(b.dateRead.slice(0, 4)) >= Number(todayISO.slice(0, 4)) - 1);
-  const annualPace = Math.max(6, Math.round(datedThisOrLastYear.length / 2));
+  // 9. Del 6: TBR-rullebane (motivational runway – rolling 365 days)
+  const todayMs = Date.parse(`${todayISO}T00:00:00Z`);
+  const cutoffMs = todayMs - 365 * 86400000;
+  const curYrStr = todayISO.slice(0, 4);
+  let readsLast365 = 0;
+  for (const b of readBooks) {
+    const evs = b.readEvents && b.readEvents.length
+      ? b.readEvents
+      : (b.dateRead ? [{ endDate: b.dateRead, precision: b.dateReadPrecision }] : []);
+    for (const ev of evs) {
+      if (!ev.endDate) continue;
+      if (ev.precision === 'year') {
+        if (ev.endDate.slice(0, 4) === curYrStr) readsLast365++;
+      } else {
+        const ms = Date.parse(`${ev.endDate}T00:00:00Z`);
+        if (Number.isFinite(ms) && ms >= cutoffMs && ms <= todayMs) readsLast365++;
+      }
+    }
+  }
+  const annualPace = Math.max(6, readsLast365);
   if (ownedUnread.length >= 10) {
     const yearsLeft = (ownedUnread.length / annualPace).toFixed(1).replace('.', ',');
     const biggestUnreadShelf = [...shelfStats].sort((a, b) => b.unread - a.unread)[0];
@@ -561,8 +578,43 @@ export function computeExpedition(allBooks, annualGoal = 35, todayISO = getToday
   const unreadOwned = physicalOwned.filter((b) => !b.isRead && b.ownerStatus.toLowerCase() !== 'utlånt');
 
   // Square 1: Urørt hylle — shelf whose FIRST-EVER read book was finished in currentYear
-  const sq1Match = readThisYearOwnShelf.find((b) => earliestShelfRead.get(b.shelf || 'Uten hylle') === currentYear);
-  const sq1Candidates = unreadOwned.filter((b) => !earliestShelfRead.has(b.shelf || 'Uten hylle'));
+  // Falls back to "Minst utforskede hylle" when no untouched shelves remain.
+  let sq1Title = 'Urørt hylle';
+  let sq1Desc = 'Les første bok fra en hylle uten leste bøker';
+  let sq1Match = readThisYearOwnShelf.find((b) => earliestShelfRead.get(b.shelf || 'Uten hylle') === currentYear);
+  let sq1Candidates = unreadOwned.filter((b) => !earliestShelfRead.has(b.shelf || 'Uten hylle'));
+  if (!sq1Match && sq1Candidates.length === 0) {
+    const wasReadBeforeYear = (b) => {
+      if (!b.isRead) return false;
+      if (!hasReadInYear(b, currentYear)) return true;
+      if (b.readEvents && b.readEvents.some((ev) => ev.endDate && Number(ev.endDate.slice(0, 4)) < currentYear)) return true;
+      return Boolean(b.dateRead && Number(b.dateRead.slice(0, 4)) < currentYear);
+    };
+    const shelfAgg = new Map();
+    for (const b of physicalOwned) {
+      const sh = b.shelf || 'Uten hylle';
+      if (!shelfAgg.has(sh)) shelfAgg.set(sh, { shelf: sh, total: 0, priorRead: 0, hasEligibleTarget: 0 });
+      const entry = shelfAgg.get(sh);
+      entry.total++;
+      if (wasReadBeforeYear(b)) entry.priorRead++;
+      if (unreadOwned.some((u) => u.nr === b.nr) || (readThisYearOwnShelf.some((r) => r.nr === b.nr) && !wasReadBeforeYear(b))) {
+        entry.hasEligibleTarget++;
+      }
+    }
+    const eligibleShelves = [...shelfAgg.values()].filter((s) => s.hasEligibleTarget > 0);
+    eligibleShelves.sort((a, b) =>
+      (a.priorRead / a.total) - (b.priorRead / b.total) ||
+      (b.total - b.priorRead) - (a.total - a.priorRead) ||
+      a.shelf.localeCompare(b.shelf, 'nb')
+    );
+    const leastShelf = eligibleShelves[0];
+    if (leastShelf) {
+      sq1Title = 'Minst utforskede hylle';
+      sq1Desc = `Les en bok fra «${leastShelf.shelf}» (${leastShelf.priorRead}/${leastShelf.total} lest før ${currentYear})`;
+      sq1Match = readThisYearOwnShelf.find((b) => (b.shelf || 'Uten hylle') === leastShelf.shelf && !wasReadBeforeYear(b)) || null;
+      sq1Candidates = unreadOwned.filter((b) => (b.shelf || 'Uten hylle') === leastShelf.shelf);
+    }
+  }
 
   // Square 2: Kvinnelig stemme
   const sq2Match = readThisYearOwnShelf.find((b) => b.gender === 'Kvinne');
@@ -607,7 +659,7 @@ export function computeExpedition(allBooks, annualGoal = 35, todayISO = getToday
   );
 
   const bingo = [
-    { id: 'untouched-shelf', title: 'Urørt hylle', description: 'Les første bok fra en hylle uten leste bøker', done: Boolean(sq1Match), matchedReadBook: sq1Match || null, candidateBooks: sq1Candidates },
+    { id: 'untouched-shelf', title: sq1Title, description: sq1Desc, done: Boolean(sq1Match), matchedReadBook: sq1Match || null, candidateBooks: sq1Candidates },
     { id: 'female-voice', title: 'Kvinnelig forfatter', description: 'Les en bok av en kvinnelig forfatter', done: Boolean(sq2Match), matchedReadBook: sq2Match || null, candidateBooks: sq2Candidates },
     { id: 'translated', title: 'Oversatt', description: 'Les en bok oversatt fra et annet språk', done: Boolean(sq3Match), matchedReadBook: sq3Match || null, candidateBooks: sq3Candidates },
     { id: 'five-star-return', title: 'Mer fra en favoritt', description: 'Les en ny bok av en forfatter du har gitt 5 ★', done: Boolean(sq4Match), matchedReadBook: sq4Match || null, candidateBooks: sq4Candidates },
@@ -740,4 +792,77 @@ export function getCleanupItems(books) {
     }
   }
   return items;
+}
+
+/**
+ * Groups completed reads by calendar year (newest first, undated last) for the collapsible yearly reading log.
+ */
+export function groupReadingLogByYear(books, scope = 'owned_physical') {
+  const scoped = filterByScope(books, scope);
+  const isHousehold = books.some((b) => b.activeProfile === 'household');
+  const map = new Map();
+  let totalEntries = 0;
+
+  const pushEntry = (entry) => {
+    const key = entry.year || '__undated__';
+    if (!map.has(key)) map.set(key, { year: entry.year, label: entry.year || 'Uten dato', items: [] });
+    map.get(key).items.push(entry);
+    totalEntries++;
+  };
+
+  const pushReaderEntries = (b, rState, readerKey) => {
+    if (!rState || !rState.isRead) return;
+    const evs = rState.readEvents && rState.readEvents.length
+      ? rState.readEvents
+      : (rState.dateRead ? [{ endDate: rState.dateRead, precision: rState.dateReadPrecision }] : []);
+    if (evs.length) {
+      for (const ev of evs) {
+        if (!ev.endDate) continue;
+        pushEntry({
+          book: b,
+          nr: b.nr,
+          endDate: ev.endDate,
+          precision: ev.precision || null,
+          year: ev.endDate.slice(0, 4),
+          rating: rState.rating,
+          readerKey,
+        });
+      }
+    } else {
+      pushEntry({
+        book: b,
+        nr: b.nr,
+        endDate: '',
+        precision: null,
+        year: null,
+        rating: rState.rating,
+        readerKey,
+      });
+    }
+  };
+
+  for (const b of scoped) {
+    if (isHousehold) {
+      pushReaderEntries(b, b.readers?.moumi, 'moumi');
+      pushReaderEntries(b, b.readers?.boubi, 'boubi');
+    } else {
+      pushReaderEntries(b, b, null);
+    }
+  }
+
+  const groups = [...map.values()].sort((a, b) => {
+    if (a.year === null) return 1;
+    if (b.year === null) return -1;
+    return Number(b.year) - Number(a.year);
+  });
+  for (const g of groups) {
+    g.items.sort((a, b) =>
+      (b.endDate || '').localeCompare(a.endDate || '') ||
+      String(a.book.editionTitle || a.book.originalTitle || '').localeCompare(
+        String(b.book.editionTitle || b.book.originalTitle || ''),
+        'nb'
+      )
+    );
+  }
+  return { totalEntries, groups };
 }
