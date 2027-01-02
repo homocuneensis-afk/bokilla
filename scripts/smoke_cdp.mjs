@@ -296,7 +296,7 @@ async function run() {
     await client.eval(`new Promise((resolve) => {
       const t0 = Date.now();
       const tick = () => {
-        if (document.querySelector('#reading-table-list .book-card') || document.querySelector('#salon-stats')?.textContent?.trim() || Date.now() - t0 > 6000) resolve();
+        if (document.querySelector('#reading-table-list .reading-list-row, #hero-kpis .kpi-card') || Date.now() - t0 > 6000) resolve();
         else setTimeout(tick, 100);
       };
       tick();
@@ -326,7 +326,7 @@ async function run() {
 
     // Check 4: Drawer -> Edit -> Cancel keeps drawer open
     const openedFromTable = await client.eval(`(() => {
-      const card = document.querySelector('#reading-table-list .book-card');
+      const card = document.querySelector('#reading-table-list .reading-list-row__title, #reading-table-list .book-card');
       if (card) { card.click(); return true; }
       return false;
     })()`);
@@ -471,6 +471,65 @@ async function run() {
     }
     console.log(`  PASS  Check 7: Reading log, #filter-status, 0 nested buttons, modal Tab focus trap`);
 
+    // Check 8: v3.5 Leseliste E2E (picker add 2, bump up, partner peek isolation, remove, 0 nested buttons)
+    const rlInitCount = await client.eval(`document.querySelectorAll('#reading-table-list .reading-list-row').length`);
+    await client.eval(`document.getElementById('btn-open-reading-list-picker').click()`);
+    await sleep(150);
+    const addedTwo = await client.eval(`(() => {
+      const btns = [...document.querySelectorAll('#rl-picker-list button[data-picker-nr]')].filter((b) => /Legg til/.test(b.textContent || ''));
+      if (btns.length < 2) return false;
+      const t1 = btns[0].closest('.mini-rec').querySelector('.mini-rec__title').textContent;
+      const t2 = btns[1].closest('.mini-rec').querySelector('.mini-rec__title').textContent;
+      btns[0].click();
+      btns[1].click();
+      return { t1, t2 };
+    })()`);
+    if (!addedTwo || !addedTwo.t1 || !addedTwo.t2) {
+      throw new Error(`Check 8 failed: fewer than 2 unread books in picker (${JSON.stringify(addedTwo)})`);
+    }
+    await client.eval(`document.getElementById('btn-rl-picker-done').click()`);
+    await sleep(200);
+    const afterAdd = await client.eval(`({
+      count: document.querySelectorAll('#reading-table-list .reading-list-row').length,
+      titles: [...document.querySelectorAll('#reading-table-list .reading-list-row__title')].map((el) => el.textContent),
+      ranks: [...document.querySelectorAll('#reading-table-list .reading-list-row__rank')].map((el) => el.textContent.trim()),
+      nested: document.querySelectorAll('[role="button"] button').length,
+    })`);
+    if (afterAdd.count !== rlInitCount + 2 || afterAdd.nested !== 0 || afterAdd.ranks[0] !== '1' || afterAdd.ranks[1] !== '2') {
+      throw new Error(`Check 8 failed after add: ${JSON.stringify({ rlInitCount, afterAdd })}`);
+    }
+    // Bump row 2 up to row 1
+    const secondBeforeBump = afterAdd.titles[1];
+    await client.eval(`document.querySelectorAll('#reading-table-list .reading-list-row')[1].querySelector('[data-rl-act="up"]').click()`);
+    await sleep(150);
+    const firstAfterBump = await client.eval(`document.querySelectorAll('#reading-table-list .reading-list-row__title')[0]?.textContent || ''`);
+    if (firstAfterBump !== secondBeforeBump) {
+      throw new Error(`Check 8 failed bump up: expected "${secondBeforeBump}", got "${firstAfterBump}"`);
+    }
+    // Partner peek isolation (Boubi must not contain Moumi's newly added title)
+    await client.eval(`document.getElementById('btn-rllens-partner').click()`);
+    await sleep(150);
+    const partnerHasAdded = await client.eval(`(() => {
+      const titles = [...document.querySelectorAll('#reading-table-list .reading-list-row__title')].map((el) => el.textContent);
+      return titles.includes(${JSON.stringify(addedTwo.t1)}) || titles.includes(${JSON.stringify(addedTwo.t2)});
+    })()`);
+    if (partnerHasAdded) {
+      throw new Error('Check 8 failed: Moumi reading list leaked into Boubi peek');
+    }
+    // Switch back to self and remove top item
+    await client.eval(`document.getElementById('btn-rllens-self').click()`);
+    await sleep(150);
+    await client.eval(`document.querySelectorAll('#reading-table-list .reading-list-row')[0].querySelector('[data-rl-act="remove"]').click()`);
+    await sleep(150);
+    const afterRemove = await client.eval(`({
+      count: document.querySelectorAll('#reading-table-list .reading-list-row').length,
+      nested: document.querySelectorAll('[role="button"] button').length,
+    })`);
+    if (afterRemove.count !== rlInitCount + 1 || afterRemove.nested !== 0) {
+      throw new Error(`Check 8 failed after remove: ${JSON.stringify({ rlInitCount, afterRemove })}`);
+    }
+    console.log(`  PASS  Check 8: Leseliste E2E (picker +2, bump up, partner peek isolation, remove, 0 nested buttons)`);
+
     // Check 2: Verify zero runtime exceptions and zero CSP violations
     if (runtimeErrors.length > 0) {
       throw new Error(`Runtime exceptions: ${runtimeErrors.join(' | ')}`);
@@ -479,7 +538,7 @@ async function run() {
       throw new Error(`CSP violations: ${cspViolations.join(' | ')}`);
     }
     console.log(`  PASS  Check 2: 0 Runtime exceptions, 0 CSP violations (${offlineMode ? 'offline mode' : 'online mode'})`);
-    console.log(`\nALL 7 CDP SMOKE CHECKS PASSED (${offlineMode ? 'offline' : 'online'}).`);
+    console.log(`\nALL 8 CDP SMOKE CHECKS PASSED (${offlineMode ? 'offline' : 'online'}).`);
   } finally {
     client?.close();
     if (proc) {

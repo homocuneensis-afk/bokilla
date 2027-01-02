@@ -447,6 +447,73 @@ export function isRereading(bookOrReader) {
   return Boolean(bookOrReader?.isRead) && (isReadingNow(bookOrReader) || isPausedReading(bookOrReader));
 }
 
+export function parseReadingTableCell(cellVal, legacyRawLoanOrTable = '') {
+  const s = cleanStr(cellVal);
+  if (s) {
+    const labeled = s.match(/^lesebord\s*#?:?\s*(\d+)$/i);
+    if (labeled) {
+      const n = Math.round(Number(labeled[1]));
+      if (Number.isFinite(n) && n >= 1) return { onReadingTable: true, readingTableRank: n };
+    }
+    const bareNum = s.match(/^#?(\d+)$/);
+    if (bareNum) {
+      const n = Math.round(Number(bareNum[1]));
+      if (Number.isFinite(n) && n >= 1) return { onReadingTable: true, readingTableRank: n };
+      return { onReadingTable: false, readingTableRank: null };
+    }
+    if (/^lesebord\b/i.test(s) || parseTruthy(s)) {
+      return { onReadingTable: true, readingTableRank: null };
+    }
+    return { onReadingTable: false, readingTableRank: null };
+  }
+  const leg = cleanStr(legacyRawLoanOrTable);
+  if (leg) {
+    const labeled = leg.match(/^lesebord\s*#?:?\s*(\d+)$/i);
+    if (labeled) {
+      const n = Math.round(Number(labeled[1]));
+      if (Number.isFinite(n) && n >= 1) return { onReadingTable: true, readingTableRank: n };
+    }
+    if (/^lesebord\b/i.test(leg)) {
+      return { onReadingTable: true, readingTableRank: null };
+    }
+  }
+  return { onReadingTable: false, readingTableRank: null };
+}
+
+export function formatReadingTableCell(onReadingTable, readingTableRank = null) {
+  if (!onReadingTable) return '';
+  const n = readingTableRank !== null && readingTableRank !== undefined && readingTableRank !== ''
+    ? Number(readingTableRank)
+    : NaN;
+  if (Number.isFinite(n) && n >= 1) return `Lesebord ${Math.round(n)}`;
+  return 'Lesebord';
+}
+
+export function compareReadingListOrder(a, b, profile = null) {
+  const raObj = profile && a?.readers?.[profile] ? a.readers[profile] : a;
+  const rbObj = profile && b?.readers?.[profile] ? b.readers[profile] : b;
+  const ra = Number.isFinite(raObj?.readingTableRank) && raObj.readingTableRank >= 1
+    ? raObj.readingTableRank
+    : Number.POSITIVE_INFINITY;
+  const rb = Number.isFinite(rbObj?.readingTableRank) && rbObj.readingTableRank >= 1
+    ? rbObj.readingTableRank
+    : Number.POSITIVE_INFINITY;
+  return (ra - rb) || ((a?.nr || 0) - (b?.nr || 0));
+}
+
+export function getOrderedReadingList(books, { profile = null, includeReadingNow = false } = {}) {
+  if (!Array.isArray(books)) return [];
+  const filtered = books.filter((b) => {
+    if (!b || isGivenAway(b)) return false;
+    if (cleanStr(b.ownerStatus).toLowerCase() === 'returnert / fjernet') return false;
+    const r = profile && b.readers?.[profile] ? b.readers[profile] : b;
+    if (!r?.onReadingTable) return false;
+    if (!includeReadingNow && isReadingNow(r)) return false;
+    return true;
+  });
+  return filtered.sort((a, b) => compareReadingListOrder(a, b, profile));
+}
+
 function normalizeReaderState(readVal, headersMap, legacyRawLoanOrTable = '') {
   const readStatus = cleanStr(readVal(headersMap.readStatus));
   const isRead = parseTruthy(readVal(headersMap.isRead)) || readStatus.toLowerCase() === 'lest';
@@ -465,10 +532,10 @@ function normalizeReaderState(readVal, headersMap, legacyRawLoanOrTable = '') {
     readEvents.sort((a, b) => (a.endDate || '').localeCompare(b.endDate || ''));
   }
 
-  const tableCell = cleanStr(readVal(headersMap.readingTableRaw));
-  const onReadingTable = tableCell
-    ? /^lesebord\b/i.test(tableCell) || parseTruthy(tableCell)
-    : /^lesebord\b/i.test(legacyRawLoanOrTable);
+  const { onReadingTable, readingTableRank } = parseReadingTableCell(
+    readVal(headersMap.readingTableRaw),
+    legacyRawLoanOrTable
+  );
 
   return {
     isRead,
@@ -483,6 +550,7 @@ function normalizeReaderState(readVal, headersMap, legacyRawLoanOrTable = '') {
     readingEvents,
     readEvents,
     onReadingTable,
+    readingTableRank,
   };
 }
 
@@ -526,6 +594,10 @@ export function projectBookForProfile(book, profile = 'moumi') {
       readingEvents,
       readEvents,
       onReadingTable: m.onReadingTable || b.onReadingTable,
+      readingTableRank: (() => {
+        const ranks = [m.readingTableRank, b.readingTableRank].filter((r) => Number.isFinite(r) && r >= 1);
+        return ranks.length ? Math.min(...ranks) : null;
+      })(),
     };
   }
 
@@ -638,8 +710,15 @@ export function serializePatchForSheet(dirtyFields, profile = 'moumi') {
 
   for (const [key, value] of Object.entries(dirtyFields)) {
     if (READ_ONLY_FIELDS.has(key)) continue;
-    if (key === 'onReadingTable') {
-      out[rMap.readingTableRaw] = value ? 'Lesebord' : '';
+    if (key === 'onReadingTable' || key === 'readingTableRank') {
+      if (Object.prototype.hasOwnProperty.call(out, rMap.readingTableRaw)) continue;
+      const hasRank = Object.prototype.hasOwnProperty.call(dirtyFields, 'readingTableRank');
+      const hasBool = Object.prototype.hasOwnProperty.call(dirtyFields, 'onReadingTable');
+      const rawRank = hasRank ? dirtyFields.readingTableRank : null;
+      const numRank = rawRank !== null && rawRank !== undefined && rawRank !== '' ? Number(rawRank) : NaN;
+      const validRank = Number.isFinite(numRank) && numRank >= 1 ? Math.round(numRank) : null;
+      const boolVal = hasBool ? Boolean(dirtyFields.onReadingTable) : Boolean(validRank !== null);
+      out[rMap.readingTableRaw] = formatReadingTableCell(boolVal, validRank);
       continue;
     }
     if (Object.prototype.hasOwnProperty.call(rMap, key)) {
@@ -664,7 +743,7 @@ export function buildExpectedRaw(book, dirtyKeys, profile = 'moumi') {
 
   for (const key of dirtyKeys) {
     if (READ_ONLY_FIELDS.has(key)) continue;
-    const canonicalHeader = key === 'onReadingTable'
+    const canonicalHeader = (key === 'onReadingTable' || key === 'readingTableRank')
       ? rMap.readingTableRaw
       : (Object.prototype.hasOwnProperty.call(rMap, key) ? rMap[key] : FIELD_TO_HEADER[key]);
     if (!canonicalHeader) continue;
@@ -774,7 +853,7 @@ export function bookToRawRow(book) {
       raw[h.readCount] = r.readCount === null || r.readCount === undefined ? '' : r.readCount;
       raw[h.rating] = r.rating === null || r.rating === undefined ? '' : r.rating;
       raw[h.readingNote] = r.readingNote || '';
-      raw[h.readingTableRaw] = r.onReadingTable ? 'Lesebord' : '';
+      raw[h.readingTableRaw] = formatReadingTableCell(r.onReadingTable, r.readingTableRank);
     }
   }
   return raw;

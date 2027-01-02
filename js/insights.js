@@ -4,8 +4,8 @@
  * calendar-year boundary predicates for Hylle-bingo squares 1, 4, and 9.
  */
 
-import { getTodayOsloISO, findDuplicateNumbers, isValidOwnerStatus, isSuggestionEligible, isPausedReading, PROFILES } from './normalize.js?v=13';
-import { MOOD_TO_VIBE, TEMPO_TO_VIBE, profileBookVibe } from './vibes.js?v=13';
+import { getTodayOsloISO, findDuplicateNumbers, isValidOwnerStatus, isSuggestionEligible, isPausedReading, PROFILES } from './normalize.js?v=14';
+import { MOOD_TO_VIBE, TEMPO_TO_VIBE, profileBookVibe } from './vibes.js?v=14';
 
 export function filterByScope(books, scope = 'owned_physical') {
   return books.filter((b) => {

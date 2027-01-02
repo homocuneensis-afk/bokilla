@@ -34,6 +34,10 @@ import {
   formatMoodLabel,
   formatTempoLabel,
   buildExpectedRaw,
+  parseReadingTableCell,
+  formatReadingTableCell,
+  compareReadingListOrder,
+  getOrderedReadingList,
   PRESET_MOODS,
   PRESET_TEMPOS,
 } from '../js/normalize.js';
@@ -1007,6 +1011,110 @@ await test('R3.3 & R3.5: http->https coverUrl upgrade and groupReadingLogByYear 
   const log = groupReadingLogByYear(logBooks, 'owned_physical');
   assert.equal(log.totalEntries, 4);
   assert.deepEqual(log.groups.map((g) => g.label), ['2026', '2024', '2023', 'Uten dato']);
+});
+
+await test('v3.5 Leseliste: parse/format, ranking order, profile isolation, coalesced sync & race cancellation', async () => {
+  // Parsing & formatting edge cases
+  assert.deepEqual(parseReadingTableCell('Lesebord 1'), { onReadingTable: true, readingTableRank: 1 });
+  assert.deepEqual(parseReadingTableCell('Lesebord #12'), { onReadingTable: true, readingTableRank: 12 });
+  assert.deepEqual(parseReadingTableCell('3'), { onReadingTable: true, readingTableRank: 3 });
+  assert.deepEqual(parseReadingTableCell('1'), { onReadingTable: true, readingTableRank: 1 });
+  assert.deepEqual(parseReadingTableCell('Lesebord'), { onReadingTable: true, readingTableRank: null });
+  assert.deepEqual(parseReadingTableCell('Ja'), { onReadingTable: true, readingTableRank: null });
+  assert.deepEqual(parseReadingTableCell(''), { onReadingTable: false, readingTableRank: null });
+  assert.deepEqual(parseReadingTableCell('0'), { onReadingTable: false, readingTableRank: null });
+  assert.deepEqual(parseReadingTableCell('', 'Lesebord 2'), { onReadingTable: true, readingTableRank: 2 });
+  assert.deepEqual(parseReadingTableCell('', 'Lesebord'), { onReadingTable: true, readingTableRank: null });
+
+  assert.equal(formatReadingTableCell(false, 1), '');
+  assert.equal(formatReadingTableCell(true, null), 'Lesebord');
+  assert.equal(formatReadingTableCell(true, 0), 'Lesebord');
+  assert.equal(formatReadingTableCell(true, 4), 'Lesebord 4');
+
+  // Ordering, profile isolation, and exclusion of Gitt bort & Leser nå
+  const rows = normalizeCatalog([
+    { 'Nr.': 1, 'Utgavetittel': 'Unranked Legacy', 'Eierstatus': 'Egen', 'Lesebord (Moumi)': 'Lesebord' },
+    { 'Nr.': 2, 'Utgavetittel': 'Rank 2', 'Eierstatus': 'Egen', 'Lesebord (Moumi)': 'Lesebord 2', 'Lesebord (Boubi)': 'Lesebord 1' },
+    { 'Nr.': 3, 'Utgavetittel': 'Rank 1', 'Eierstatus': 'Egen', 'Lesebord (Moumi)': 'Lesebord 1' },
+    { 'Nr.': 4, 'Utgavetittel': 'Given Away', 'Eierstatus': 'Gitt bort', 'Lesebord (Moumi)': 'Lesebord 1' },
+    { 'Nr.': 5, 'Utgavetittel': 'Reading Now', 'Eierstatus': 'Egen', 'Lesestatus': 'Leser nå', 'Lesebord (Moumi)': 'Lesebord 1' },
+  ], 'moumi');
+
+  assert.deepEqual(getOrderedReadingList(rows, { profile: 'moumi' }).map((b) => b.nr), [3, 2, 1]);
+  assert.deepEqual(getOrderedReadingList(rows, { profile: 'moumi', includeReadingNow: true }).map((b) => b.nr), [3, 5, 2, 1]);
+  assert.deepEqual(getOrderedReadingList(rows, { profile: 'boubi' }).map((b) => b.nr), [2]);
+  assert.ok(compareReadingListOrder(rows[2], rows[1], 'moumi') < 0);
+
+  // Serialization & round-trip with readingTableRank
+  assert.deepEqual(
+    serializePatchForSheet({ onReadingTable: true, readingTableRank: 2 }, 'boubi'),
+    { 'Lesebord (Boubi)': 'Lesebord 2' }
+  );
+  assert.deepEqual(
+    serializePatchForSheet({ onReadingTable: false, readingTableRank: 2 }, 'moumi'),
+    { 'Lesebord (Moumi)': '' }
+  );
+  assert.deepEqual(
+    buildExpectedRaw(rows[1], ['readingTableRank', 'onReadingTable'], 'boubi'),
+    { 'Lesebord (Boubi)': 'Lesebord 1' }
+  );
+  const rawRound = bookToRawRow(rows[1]);
+  assert.equal(rawRound['Lesebord (Moumi)'], 'Lesebord 2');
+  assert.equal(rawRound['Lesebord (Boubi)'], 'Lesebord 1');
+
+  // Store.updateReadingListRanks coalescing, cancellation, and offline outbox
+  let online = true;
+  const sent = [];
+  const s = new Store({
+    storage: makeMemoryStorage(),
+    rankDebounceMs: 10,
+    fetchImpl: async (_url, opts) => {
+      const body = JSON.parse(opts.body);
+      sent.push({ nr: body.nr, patchFields: body.patchFields });
+      return {
+        ok: true,
+        text: async () => JSON.stringify({
+          ok: true,
+          apiVersion: '3.0',
+          book: { 'Nr.': body.nr, 'Utgavetittel': `Bok ${body.nr}`, 'Eierstatus': 'Egen', ...body.patchFields },
+          serverTime: '2027-01-02T18:00:00Z',
+        }),
+      };
+    },
+  });
+  s.isOnline = () => online;
+  s.saveConfig({ apiUrl: 'https://script.google.com/macros/s/ABCDEFGHIJKLMNOPQRST/exec', token: 'r'.repeat(32) });
+  s.books = normalizeCatalog([
+    { 'Nr.': 10, 'Utgavetittel': 'Bok 10', 'Eierstatus': 'Egen', 'Lesebord (Moumi)': 'Lesebord 1' },
+    { 'Nr.': 11, 'Utgavetittel': 'Bok 11', 'Eierstatus': 'Egen', 'Lesebord (Moumi)': 'Lesebord 2' },
+  ], 'moumi');
+
+  // Rapid double-bump coalesces to final state
+  s.updateReadingListRanks([{ nr: 10, onReadingTable: true, readingTableRank: 2 }, { nr: 11, onReadingTable: true, readingTableRank: 1 }], { profile: 'moumi' });
+  s.updateReadingListRanks([{ nr: 10, onReadingTable: true, readingTableRank: 1 }, { nr: 11, onReadingTable: true, readingTableRank: 2 }], { profile: 'moumi' });
+  assert.equal(s.books[0].readingTableRank, 1);
+  await s.flushPendingRankPatches();
+  assert.equal(sent.length, 2, 'Rapid rank updates must coalesce to 1 request per book');
+  assert.deepEqual(sent.find((x) => x.nr === 10).patchFields, { 'Lesebord (Moumi)': 'Lesebord 1' });
+
+  // Direct patchBook({ onReadingTable: false }) cancels pending rank patch (no resurrection race!)
+  sent.length = 0;
+  s.updateReadingListRanks([{ nr: 10, onReadingTable: true, readingTableRank: 3 }], { profile: 'moumi' });
+  await s.patchBook(10, { onReadingTable: false, readStatus: 'Leser nå' }, 'Bok 10');
+  await s.flushPendingRankPatches();
+  assert.equal(sent.length, 1, 'Pending rank patch must be cancelled by direct patchBook');
+  assert.equal(sent[0].patchFields['Lesebord (Moumi)'], '');
+
+  // Offline coalescing into outbox + flush when back online
+  sent.length = 0;
+  online = false;
+  s.updateReadingListRanks([{ nr: 11, onReadingTable: true, readingTableRank: 1 }], { profile: 'moumi' });
+  s.updateReadingListRanks([{ nr: 11, onReadingTable: true, readingTableRank: 3 }], { profile: 'moumi' });
+  assert.equal(s.getPendingOutboxCount(), 1, 'Offline rank updates for same book must coalesce in outbox');
+  online = true;
+  const flushed = await s.flushOutbox();
+  assert.equal(flushed, 1);
+  assert.equal(sent[0].patchFields['Lesebord (Moumi)'], 'Lesebord 3');
 });
 
 console.log(`\nALL ${passed} TESTS PASSED.`);

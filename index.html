@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/styles.css?v=13" />
+  <link rel="stylesheet" href="./css/styles.css?v=14" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" integrity="sha384-vsrfeLOOY6KuIYKDlmVH5UiBmgIdB1oEf7p01YgWHuqmOHfZr374+odEv96n9tNC" crossorigin="anonymous" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" integrity="sha384-lQXOAyZwHXE55JFyrOMB7nY2Wv+m5ZWNtJcHrd1rceRQXAYNLak8ukN5TjBTcIwz" crossorigin="anonymous" defer></script>
 </head>
@@ -138,13 +138,22 @@
           <div id="reading-now-list" class="card-grid card-grid--reading-now"></div>
         </section>
 
-        <!-- Lesebordet -->
+        <!-- Leseliste -->
         <section class="section-block">
-          <div class="section-head">
-            <h3>Lesebordet</h3>
-            <span class="section-meta">Bøker du har lagt fram</span>
+          <div class="section-head reading-list-head">
+            <div>
+              <h3>Leseliste</h3>
+              <span class="section-meta" id="reading-table-meta">Bøker du planlegger å lese</span>
+            </div>
+            <div class="reading-list-controls">
+              <div class="segmented" id="reading-list-lens-group" role="group" aria-label="Hvem sin leseliste vises">
+                <button class="segmented__btn is-active" data-rllens="self" id="btn-rllens-self" type="button">Min liste</button>
+                <button class="segmented__btn" data-rllens="partner" id="btn-rllens-partner" type="button">Samboer</button>
+              </div>
+              <button id="btn-open-reading-list-picker" class="btn btn--secondary btn--sm" type="button">+ Legg til bok</button>
+            </div>
           </div>
-          <div id="reading-table-list" class="shelf-scroller"></div>
+          <div id="reading-table-list" class="reading-list" role="list"></div>
         </section>
 
         <!-- Ute på lån (vises når minst 1 bok er utlånt) -->
@@ -242,7 +251,7 @@
             <div class="wheel-actions">
               <select id="wheel-mode" aria-label="Utvalg til lykkehjul">
                 <option value="all">Alle uleste fysiske</option>
-                <option value="table">Kun fra Lesebordet</option>
+                <option value="table">Kun fra Leselista</option>
                 <option value="short">Kort / lettlest (&le; 250 s.)</option>
                 <option value="partner" id="wheel-opt-partner">Anbefalt av samboer (4–5 ★)</option>
                 <option value="vibe">Fra valgt årstid / humør / tempo</option>
@@ -470,7 +479,7 @@
         <div class="subtabs" id="library-tabs">
           <button class="subtab is-active" data-tab="all" type="button">Alle</button>
           <button class="subtab" data-tab="owned" type="button">Egne hyller</button>
-          <button class="subtab" data-tab="table" type="button">Lesebordet</button>
+          <button class="subtab" data-tab="table" type="button">Leseliste</button>
           <button class="subtab" data-tab="unread" type="button">Uleste</button>
           <button class="subtab" data-tab="read" type="button">Leste</button>
           <button class="subtab" data-tab="loaned" type="button">Utlånt</button>
@@ -496,6 +505,7 @@
           </select>
           <select id="filter-sort" aria-label="Sortering">
             <option value="nr-asc">Nr. (stigende)</option>
+            <option value="readingList-asc">Leseliste-rekkefølge</option>
             <option value="title-asc">Tittel (A–Å)</option>
             <option value="author-asc">Forfatter (A–Å)</option>
             <option value="year-desc">Nyeste utgivelse</option>
@@ -644,6 +654,6 @@
   <!-- Toast Stack -->
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
-  <script type="module" src="./js/app.js?v=13"></script>
+  <script type="module" src="./js/app.js?v=14"></script>
 </body>
 </html>

@@ -1,26 +1,26 @@
-const CACHE_VERSION = 'bokilla-shell-v13';
+const CACHE_VERSION = 'bokilla-shell-v14';
 const RUNTIME_CACHE = 'bokilla-cdn-v1';
 
 const SHELL_FILES = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './css/styles.css?v=13',
+  './css/styles.css?v=14',
   './assets/icon.svg',
   './assets/icon-180.png',
   './assets/icon-192.png',
   './assets/icon-512.png',
   './assets/icon-maskable-192.png',
   './assets/icon-maskable-512.png',
-  './js/normalize.js?v=13',
-  './js/covers.js?v=13',
-  './js/sync.js?v=13',
-  './js/vibes.js?v=13',
-  './js/wheel.js?v=13',
-  './js/insights.js?v=13',
-  './js/charts.js?v=13',
-  './js/lookup.js?v=13',
-  './js/app.js?v=13',
+  './js/normalize.js?v=14',
+  './js/covers.js?v=14',
+  './js/sync.js?v=14',
+  './js/vibes.js?v=14',
+  './js/wheel.js?v=14',
+  './js/insights.js?v=14',
+  './js/charts.js?v=14',
+  './js/lookup.js?v=14',
+  './js/app.js?v=14',
 ];
 
 self.addEventListener('install', (event) => {

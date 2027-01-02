@@ -12,7 +12,7 @@ import {
   bookToRawRow,
   findRawKey,
   isRereading,
-} from './normalize.js?v=13';
+} from './normalize.js?v=14';
 
 const CACHE_KEY = 'bokilla_cache_v1';
 const CONFIG_KEY = 'bokilla_config_v1';
@@ -131,7 +131,7 @@ export function diffCatalogCount(prevBooks, nextBooks) {
 }
 
 export class Store {
-  constructor({ storage = makeDefaultStorage(), fetchImpl = (...a) => fetch(...a), onEvent = null } = {}) {
+  constructor({ storage = makeDefaultStorage(), fetchImpl = (...a) => fetch(...a), onEvent = null, rankDebounceMs = 320 } = {}) {
     this.storage = storage;
     this.fetchImpl = fetchImpl;
     this.onEvent = onEvent;
@@ -157,6 +157,12 @@ export class Store {
     this.lastSyncChangedCount = 0;
     this.serverApiVersion = null;
     this._warnedOldBackend = false;
+
+    this._pendingRankPatches = new Map();
+    this._rankGen = new Map();
+    this._rankFlushTimer = null;
+    this._rankFlushPromise = null;
+    this._rankDebounceMs = rankDebounceMs;
   }
 
   subscribe(fn) {
@@ -494,6 +500,204 @@ export class Store {
     return flushed;
   }
 
+  _cancelPendingRank(nr, profile = null) {
+    const profiles = profile ? [profile] : ['moumi', 'boubi'];
+    for (const p of profiles) {
+      const key = `${p}:${nr}`;
+      this._rankGen.set(key, (this._rankGen.get(key) || 0) + 1);
+      this._pendingRankPatches.delete(key);
+    }
+  }
+
+  _queueCoalescedRankOutbox(nr, expectedTitle, profile, patchFields) {
+    const rHeader = READER_FIELD_HEADERS[profile]?.readingTableRaw;
+    const allowedHeaders = new Set([rHeader, 'Lesebord / Utlån'].filter(Boolean));
+    const list = this.getOutbox();
+    let updatedInPlace = false;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const item = list[i];
+      if (item.nr !== nr || item.payload?.action !== 'patchBook') continue;
+      const keys = Object.keys(item.payload.patchFields || {});
+      if (keys.length > 0 && keys.every((k) => allowedHeaders.has(k))) {
+        item.payload.patchFields = { ...item.payload.patchFields, ...patchFields };
+        item.queuedAt = new Date().toISOString();
+        updatedInPlace = true;
+        break;
+      }
+      break;
+    }
+    if (updatedInPlace) {
+      if (!safeWriteJSON(this.storage, OUTBOX_KEY, list)) {
+        this.notify('error', 'Kunne ikke lagre endringen i lokal offline-kø (lagring full eller blokkert).');
+        return false;
+      }
+      return true;
+    }
+    const clientRequestId = generateRequestId();
+    const payload = { action: 'patchBook', clientRequestId, nr, patchFields };
+    if (nr < 0 && expectedTitle) payload.expectedTitle = expectedTitle;
+    return this.queueOutboxPatch({ nr, clientRequestId, payload });
+  }
+
+  updateReadingListRanks(updates, { profile = this.getActiveProfile() } = {}) {
+    if (!Array.isArray(updates) || !updates.length) {
+      return { ok: true, count: 0 };
+    }
+    const p = profile === 'boubi' ? 'boubi' : 'moumi';
+    const activeProfile = this.getActiveProfile();
+    const changed = [];
+
+    for (const u of updates) {
+      if (!u || typeof u.nr !== 'number') continue;
+      const idx = this.books.findIndex((b) => b.nr === u.nr);
+      if (idx === -1) continue;
+      const cur = this.books[idx];
+      const onTable = Boolean(u.onReadingTable);
+      const dirty = {
+        onReadingTable: onTable,
+        readingTableRank: onTable ? (u.readingTableRank ?? null) : null,
+      };
+      if (u.clearLegacyTable && p === 'moumi') {
+        dirty.rawLoanOrTable = '';
+      }
+      const patchFields = serializePatchForSheet(dirty, p);
+      if (!Object.keys(patchFields).length) continue;
+
+      const hadAuthRaw = Boolean(cur._raw && typeof cur._raw === 'object');
+      const mergedRaw = { ...(hadAuthRaw ? cur._raw : bookToRawRow(cur)) };
+      for (const [h, v] of Object.entries(patchFields)) {
+        const rk = findRawKey(mergedRaw, h);
+        mergedRaw[rk !== null ? rk : h] = v;
+      }
+      const updated = normalizeBook(mergedRaw, idx, activeProfile);
+      if (!hadAuthRaw) updated._raw = null;
+      this.books[idx] = updated;
+      changed.push({
+        nr: updated.nr,
+        expectedTitle: updated.editionTitle || updated.originalTitle,
+        patchFields,
+      });
+    }
+
+    if (!changed.length) return { ok: true, count: 0 };
+
+    this.mutationSeq++;
+    this.saveCache();
+    this.emit('local-edit');
+
+    if (!this.isConfigured()) {
+      return { ok: true, count: changed.length, preview: true };
+    }
+
+    if (!this.isOnline()) {
+      let ok = true;
+      for (const ch of changed) {
+        if (!this._queueCoalescedRankOutbox(ch.nr, ch.expectedTitle, p, ch.patchFields)) {
+          ok = false;
+        }
+      }
+      this.emit('status');
+      return { ok, count: changed.length, queued: true };
+    }
+
+    for (const ch of changed) {
+      const key = `${p}:${ch.nr}`;
+      const gen = (this._rankGen.get(key) || 0) + 1;
+      this._rankGen.set(key, gen);
+      const existing = this._pendingRankPatches.get(key);
+      this._pendingRankPatches.set(key, {
+        key,
+        nr: ch.nr,
+        profile: p,
+        patchFields: { ...(existing?.patchFields || {}), ...ch.patchFields },
+        expectedTitle: ch.expectedTitle,
+        gen,
+      });
+    }
+
+    if (this._rankFlushTimer) clearTimeout(this._rankFlushTimer);
+    this._rankFlushTimer = setTimeout(() => {
+      this._rankFlushTimer = null;
+      this.flushPendingRankPatches();
+    }, this._rankDebounceMs);
+
+    return { ok: true, count: changed.length, scheduled: true };
+  }
+
+  async flushPendingRankPatches() {
+    if (this._rankFlushTimer) {
+      clearTimeout(this._rankFlushTimer);
+      this._rankFlushTimer = null;
+    }
+    if (this._rankFlushPromise) {
+      await this._rankFlushPromise;
+    }
+    if (!this._pendingRankPatches.size) return 0;
+
+    this._rankFlushPromise = (async () => {
+      let flushed = 0;
+      const promotedNrs = new Map();
+      const RETRYABLE_RANK_CODES = new Set(['NETWORK', 'LOCK_TIMEOUT', 'OFFLINE']);
+
+      while (this._pendingRankPatches.size > 0) {
+        const firstIter = this._pendingRankPatches.entries().next();
+        if (firstIter.done) break;
+        const [key, entry] = firstIter.value;
+        this._pendingRankPatches.delete(key);
+
+        const targetNr = promotedNrs.has(entry.nr) ? promotedNrs.get(entry.nr) : entry.nr;
+        const payload = {
+          action: 'patchBook',
+          clientRequestId: generateRequestId(),
+          nr: targetNr,
+          patchFields: entry.patchFields,
+        };
+        if (targetNr < 0 && entry.expectedTitle) payload.expectedTitle = entry.expectedTitle;
+
+        if (!this.isConfigured()) continue;
+        if (!this.isOnline()) {
+          this._queueCoalescedRankOutbox(targetNr, entry.expectedTitle, entry.profile, entry.patchFields);
+          continue;
+        }
+
+        const res = await this.postGas(payload);
+        const latestGen = this._rankGen.get(key) || 0;
+        const isStillLatest = latestGen === entry.gen && !this._pendingRankPatches.has(key);
+
+        if (res && res.ok && res.book) {
+          flushed++;
+          const updatedBook = normalizeBook(res.book, 0, this.getActiveProfile());
+          if (targetNr < 0 && updatedBook.nr > 0) {
+            promotedNrs.set(targetNr, updatedBook.nr);
+          }
+          if (isStillLatest) {
+            const idx = this.books.findIndex((b) => b.nr === targetNr || b.nr === updatedBook.nr);
+            if (idx !== -1) this.books[idx] = updatedBook;
+            else this.books.push(updatedBook);
+            this.mutationSeq++;
+            this.saveCache(res.serverTime || new Date().toISOString());
+            this.syncStatus = 'synced';
+            this.emit('patch', { oldNr: targetNr, newNr: updatedBook.nr });
+          }
+        } else if (!res || RETRYABLE_RANK_CODES.has(res.code)) {
+          if (isStillLatest) {
+            this._queueCoalescedRankOutbox(targetNr, entry.expectedTitle, entry.profile, entry.patchFields);
+            this.emit('status');
+          }
+        } else if (isStillLatest) {
+          this.notify('error', (res && res.error) || 'Kunne ikke lagre rekkefølge i leselista.');
+        }
+      }
+      return flushed;
+    })();
+
+    try {
+      return await this._rankFlushPromise;
+    } finally {
+      this._rankFlushPromise = null;
+    }
+  }
+
   async syncNow({ background = false, force = false } = {}) {
     if (!this.isConfigured()) {
       this.syncStatus = this.books.length ? 'preview' : 'unconfigured';
@@ -516,6 +720,7 @@ export class Store {
     this.lastAutoSyncAttempt = now;
 
     this.syncPromise = (async () => {
+      await this.flushPendingRankPatches();
       await this.flushOutbox();
       const prevStatus = this.syncStatus;
       const startSeq = this.mutationSeq;
@@ -582,6 +787,9 @@ export class Store {
 
   async patchBook(nr, dirtyFields, expectedTitle = '', serverMerge = null, options = {}) {
     const profile = options.profile || this.getActiveProfile();
+    if (dirtyFields && ('onReadingTable' in dirtyFields || 'readingTableRank' in dirtyFields)) {
+      this._cancelPendingRank(nr, profile);
+    }
     const patchFields = serializePatchForSheet(dirtyFields, profile);
     const hasServerMerge = Boolean(serverMerge && serverMerge.finishTransition);
     if (!Object.keys(patchFields).length && !hasServerMerge) {
@@ -718,6 +926,7 @@ export class Store {
   }
 
   async deleteBook(nr, expectedTitle = '', clientRequestId = generateRequestId()) {
+    this._cancelPendingRank(nr);
     const existing = this.books.find((b) => b.nr === nr);
     const deletedRaw = existing ? (existing._raw || bookToRawRow(existing)) : null;
 

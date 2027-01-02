@@ -23,9 +23,12 @@ import {
   PRESET_TEMPOS,
   bookToRawRow,
   buildExpectedRaw,
-} from './normalize.js?v=13';
-import { createCoverElement } from './covers.js?v=13';
-import { Store, isValidAppsScriptUrl, encodeConnectHash } from './sync.js?v=13';
+  compareReadingListOrder,
+  getOrderedReadingList,
+  formatReadingTableCell,
+} from './normalize.js?v=14';
+import { createCoverElement } from './covers.js?v=14';
+import { Store, isValidAppsScriptUrl, encodeConnectHash } from './sync.js?v=14';
 import {
   computeInsights,
   computeExpedition,
@@ -34,18 +37,18 @@ import {
   getCleanupItems,
   detectColumnMisalignment,
   groupReadingLogByYear,
-} from './insights.js?v=13';
-import { renderInsightsVisuals, renderHouseholdComparisonPanel } from './charts.js?v=13';
+} from './insights.js?v=14';
+import { renderInsightsVisuals, renderHouseholdComparisonPanel } from './charts.js?v=14';
 import {
   searchBooksOnline,
   lookupAuthorWikidata,
   findDuplicates,
   startBarcodeScanner,
-} from './lookup.js?v=13';
-import { getCurrentSeason, getVibeRecommendations } from './vibes.js?v=13';
-import { BookWheel, buildWheelCandidates } from './wheel.js?v=13';
+} from './lookup.js?v=14';
+import { getCurrentSeason, getVibeRecommendations } from './vibes.js?v=14';
+import { BookWheel, buildWheelCandidates } from './wheel.js?v=14';
 
-const APP_VERSION = 'v3.4 (build 13)';
+const APP_VERSION = 'v3.5 (build 14)';
 const HEALED_KEY = `bokilla_healed_${APP_VERSION}`;
 
 const VIEW_TITLES = {
@@ -79,6 +82,7 @@ const state = {
   vibeBooks: [],
   wheelMode: 'all',
   wheelInstance: null,
+  readingListLens: 'self',
   insightsLens: null,
   stopScanner: null,
   activeBookNr: null,
@@ -412,6 +416,7 @@ function renderAll(reason = 'update', meta = {}) {
   }
   if (reason === 'profile') {
     state.insightsLens = store.getActiveProfile();
+    state.readingListLens = 'self';
     state.filters.reader = '';
     state.tonightSeed = [];
     if (state.wheelInstance) state.wheelInstance.items = [];
@@ -462,7 +467,7 @@ function renderSalon() {
   if (rnList) {
     rnList.innerHTML = '';
     if (!readingNow.length && !pausedBooks.length) {
-      rnList.innerHTML = `<div class="panel-card"><p class="muted">Ingen aktive bøker akkurat nå. Start en bok fra <strong>Lesebordet</strong> eller forslagene nedenfor.</p></div>`;
+      rnList.innerHTML = `<div class="panel-card"><p class="muted">Ingen aktive bøker akkurat nå. Start en bok fra <strong>Leselista</strong> eller forslagene nedenfor.</p></div>`;
     } else {
       for (const b of readingNow) {
         const card = document.createElement('article');
@@ -522,25 +527,8 @@ function renderSalon() {
     }
   }
 
-  // Lesebordet
-  const onTable = books.filter((b) => b.onReadingTable && !isReadingNow(b) && !isGivenAway(b));
-  const tableEl = document.getElementById('reading-table-list');
-  if (tableEl) {
-    tableEl.innerHTML = '';
-    if (!onTable.length) {
-      tableEl.innerHTML = `<p class="muted">Lesebordet er tomt — trykk <strong>+ Bord</strong> på en av anbefalingene nedenfor for å legge fram neste bok.</p>`;
-    } else {
-      for (const b of onTable) {
-        const card = createBookCard(b, {
-          extraButton: {
-            label: b.isRead ? 'Les på nytt' : 'Start lesing',
-            onClick: () => startReading(b),
-          },
-        });
-        tableEl.appendChild(card);
-      }
-    }
-  }
+  // Leseliste (prioritized, per-user, with partner peek)
+  renderReadingListSection();
 
   // Ute på lån (vises kun når minst én bok er utlånt)
   const activeLoans = books.filter((b) => (b.ownerStatus || '').toLowerCase() === 'utlånt');
@@ -620,7 +608,7 @@ function renderSalon() {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = `btn btn--sm ${r.onReadingTable ? 'btn--ghost' : 'btn--secondary'}`;
-        btn.textContent = r.onReadingTable ? 'Ta av bordet' : '+ Bord';
+        btn.textContent = r.onReadingTable ? '✓ I leselista' : '+ Leseliste';
         btn.addEventListener('click', async (e) => {
           e.stopPropagation();
           btn.disabled = true;
@@ -688,7 +676,7 @@ function renderTonightPicks({ redraw = false } = {}) {
       <div class="muted" style="font-size:0.74rem">${esc(b.shelf || '')}${b.pages ? ` · ${b.pages} s` : ''}</div>
       <div style="margin-top:auto;display:flex;gap:6px;padding-top:6px">
         <button type="button" class="btn btn--primary btn--sm" data-a="start">Start</button>
-        <button type="button" class="btn btn--ghost btn--sm" data-a="table">+ Bord</button>
+        <button type="button" class="btn btn--ghost btn--sm" data-a="table">${b.onReadingTable ? '✓ I leselista' : '+ Leseliste'}</button>
       </div>
     `;
     body.querySelector('.pick-card__title').addEventListener('click', () => openDrawer(b.nr));
@@ -733,7 +721,7 @@ function renderVibesSection() {
       <div class="muted" style="font-size:0.74rem">${esc(reason)}${vibe.isExplicit ? ' · Egne stikkord' : ''}</div>
       <div style="margin-top:auto;display:flex;gap:6px;padding-top:6px">
         <button type="button" class="btn btn--primary btn--sm" data-a="start">Start</button>
-        <button type="button" class="btn btn--ghost btn--sm" data-a="table">${book.onReadingTable ? 'Ta av bordet' : '+ Bord'}</button>
+        <button type="button" class="btn btn--ghost btn--sm" data-a="table">${book.onReadingTable ? '✓ I leselista' : '+ Leseliste'}</button>
       </div>
     `;
     body.querySelector('.pick-card__title').addEventListener('click', () => openDrawer(book.nr));
@@ -791,10 +779,17 @@ function showWheelWinner(book) {
   acts.className = 'wheel-winner__actions';
   acts.innerHTML = `
     <button type="button" class="btn btn--primary btn--sm" data-w="start">Start lesing</button>
+    <button type="button" class="btn btn--secondary btn--sm" data-w="table">${book.onReadingTable ? '✓ I leselista' : '+ Leseliste'}</button>
     <button type="button" class="btn btn--secondary btn--sm" data-w="open">Åpne detaljer</button>
     <button type="button" class="btn btn--ghost btn--sm" data-w="again">Spinn på nytt</button>
   `;
   acts.querySelector('[data-w="start"]').addEventListener('click', () => startReading(book));
+  acts.querySelector('[data-w="table"]').addEventListener('click', () => {
+    const cur = store.books.find((x) => x.nr === book.nr) || book;
+    toggleReadingTable(cur);
+    const fresh = store.books.find((x) => x.nr === book.nr) || cur;
+    acts.querySelector('[data-w="table"]').textContent = fresh.onReadingTable ? '✓ I leselista' : '+ Leseliste';
+  });
   acts.querySelector('[data-w="open"]').addEventListener('click', () => openDrawer(book.nr));
   acts.querySelector('[data-w="again"]').addEventListener('click', () => state.wheelInstance?.spin());
   winEl.appendChild(acts);
@@ -1033,19 +1028,29 @@ function getFilteredLibraryBooks() {
   }
   if (state.search) list = list.filter((b) => matchesSearch(b, state.search));
 
-  const s = state.sort;
+  const effectiveSort = (state.libTab === 'table' && state.sort === 'nr-asc') ? 'readingList-asc' : state.sort;
+  const sortProfile = state.filters.reader && state.filters.reader !== 'household'
+    ? state.filters.reader
+    : (state.filters.reader === 'household' ? null : store.getActiveProfile());
   list = [...list].sort((a, b) => {
-    if (s === 'title-asc') return nbCollator.compare(getDisplayTitle(a), getDisplayTitle(b));
-    if (s === 'author-asc') return nbCollator.compare(a.authorSorted || a.author, b.authorSorted || b.author);
-    if (s === 'year-desc') return (b.year || 0) - (a.year || 0);
-    if (s === 'dateRead-desc') return (b.dateRead || '').localeCompare(a.dateRead || '');
-    if (s === 'rating-desc') return (b.rating || 0) - (a.rating || 0);
-    if (s === 'partnerRating-desc') {
+    if (effectiveSort === 'readingList-asc') {
+      const aOn = Boolean(a.onReadingTable);
+      const bOn = Boolean(b.onReadingTable);
+      if (aOn && bOn) return compareReadingListOrder(a, b, sortProfile);
+      if (aOn !== bOn) return aOn ? -1 : 1;
+      return a.nr - b.nr;
+    }
+    if (effectiveSort === 'title-asc') return nbCollator.compare(getDisplayTitle(a), getDisplayTitle(b));
+    if (effectiveSort === 'author-asc') return nbCollator.compare(a.authorSorted || a.author, b.authorSorted || b.author);
+    if (effectiveSort === 'year-desc') return (b.year || 0) - (a.year || 0);
+    if (effectiveSort === 'dateRead-desc') return (b.dateRead || '').localeCompare(a.dateRead || '');
+    if (effectiveSort === 'rating-desc') return (b.rating || 0) - (a.rating || 0);
+    if (effectiveSort === 'partnerRating-desc') {
       return ((b.partner?.rating || 0) - (a.partner?.rating || 0)) ||
         (Number(Boolean(b.partner?.isRead)) - Number(Boolean(a.partner?.isRead))) ||
         nbCollator.compare(getDisplayTitle(a), getDisplayTitle(b));
     }
-    if (s === 'pages-asc') return (a.pages || 99999) - (b.pages || 99999);
+    if (effectiveSort === 'pages-asc') return (a.pages || 99999) - (b.pages || 99999);
     return a.nr - b.nr;
   });
 
@@ -1073,7 +1078,7 @@ function buildDuplicateWorkCounts(books) {
   return counts;
 }
 
-function createBookCard(book, { extraButton = null, dupCounts = null } = {}) {
+function createBookCard(book, { extraButton = null, dupCounts = null, readingListPosMap = null } = {}) {
   const card = document.createElement('article');
   card.className = 'book-card';
 
@@ -1106,9 +1111,11 @@ function createBookCard(book, { extraButton = null, dupCounts = null } = {}) {
   } else if (isPausedReading(book)) {
     statusHtml = `<span class="status-tag status-tag--reading">${book.isRead ? 'På pause · Lest før' : 'På pause'}</span>`;
   } else if (book.isRead) {
-    statusHtml = `<span class="status-tag status-tag--read">${book.onReadingTable ? 'Bord · ' : ''}Lest${book.readCount && book.readCount > 1 ? ` (${book.readCount}×)` : ''}${book.rating ? ` ${formatStars(book.rating)}` : ''}</span>`;
+    const rlPos = readingListPosMap?.get(book.nr);
+    statusHtml = `<span class="status-tag status-tag--read">${book.onReadingTable ? `Leseliste${rlPos ? ` #${rlPos}` : ''} · ` : ''}Lest${book.readCount && book.readCount > 1 ? ` (${book.readCount}×)` : ''}${book.rating ? ` ${formatStars(book.rating)}` : ''}</span>`;
   } else if (book.onReadingTable) {
-    statusHtml = `<span class="status-tag status-tag--reading">Bord</span>`;
+    const rlPos = readingListPosMap?.get(book.nr);
+    statusHtml = `<span class="status-tag status-tag--reading">Leseliste${rlPos ? ` #${rlPos}` : ''}</span>`;
   } else {
     statusHtml = `<span class="status-tag">${esc(book.pages ? `${book.pages} s` : (book.year || 'Ulest'))}</span>`;
   }
@@ -1238,6 +1245,10 @@ function renderLibrary() {
   renderActiveFilterChips();
   const list = getFilteredLibraryBooks();
   const dupCounts = buildDuplicateWorkCounts(store.books);
+  const posProfile = state.filters.reader && state.filters.reader !== 'household'
+    ? state.filters.reader
+    : store.getActiveProfile();
+  const readingListPosMap = getReadingListPositionMap(posProfile);
   const meta = document.getElementById('library-result-meta');
   if (meta) meta.textContent = `Viser ${Math.min(list.length, state.libMode === 'gallery' ? state.libraryLimit : list.length)} av ${list.length} treff (${store.books.length} totalt)`;
 
@@ -1254,8 +1265,8 @@ function renderLibrary() {
     const grid = document.createElement('div');
     grid.className = 'gallery-grid';
     const cardOpts = state.libTab === 'loaned'
-      ? (b) => ({ dupCounts, extraButton: { label: 'Levert tilbake ✓', onClick: () => markLoanReturned(b) } })
-      : () => ({ dupCounts });
+      ? (b) => ({ dupCounts, readingListPosMap, extraButton: { label: 'Levert tilbake ✓', onClick: () => markLoanReturned(b) } })
+      : () => ({ dupCounts, readingListPosMap });
     for (const b of list.slice(0, state.libraryLimit)) grid.appendChild(createBookCard(b, cardOpts(b)));
     container.appendChild(grid);
     if (list.length > state.libraryLimit) {
@@ -1283,7 +1294,7 @@ function renderLibrary() {
       sec.innerHTML = `<h4 class="shelf-group__title"><span>${esc(shelf)}</span><span class="muted">${readCnt}/${items.length} lest</span></h4>`;
       const grid = document.createElement('div');
       grid.className = 'gallery-grid';
-      for (const b of items) grid.appendChild(createBookCard(b, { dupCounts }));
+      for (const b of items) grid.appendChild(createBookCard(b, { dupCounts, readingListPosMap }));
       sec.appendChild(grid);
       container.appendChild(sec);
     }
@@ -1400,13 +1411,428 @@ async function cancelReread(book) {
   );
 }
 
-async function toggleReadingTable(book) {
-  const nextVal = !book.onReadingTable;
-  const patch = { onReadingTable: nextVal };
-  if (!nextVal && store.getActiveProfile() === 'moumi' && /^lesebord\b/i.test(book.rawLoanOrTable || '')) {
-    patch.rawLoanOrTable = '';
+function getReadingListPositionMap(profile = store.getActiveProfile()) {
+  const ordered = getOrderedReadingList(store.books, { profile });
+  const map = new Map();
+  ordered.forEach((b, idx) => map.set(b.nr, idx + 1));
+  return map;
+}
+
+function addBookToReadingList(book, { silent = false } = {}) {
+  const p = store.getActiveProfile();
+  const allOnList = getOrderedReadingList(store.books, { profile: p, includeReadingNow: true });
+  if (allOnList.some((x) => x.nr === book.nr)) {
+    return { ok: true, alreadyOnList: true };
   }
-  return store.patchBook(book.nr, patch, book.editionTitle || book.originalTitle, null, { queueOffline: true });
+  const hasUnranked = allOnList.some((x) => {
+    const r = x.readers?.[p] || x;
+    return !Number.isFinite(r.readingTableRank) || r.readingTableRank < 1;
+  });
+  const updates = [];
+  let nextRank = 1;
+  if (hasUnranked) {
+    allOnList.forEach((item, i) => {
+      updates.push({ nr: item.nr, onReadingTable: true, readingTableRank: i + 1 });
+    });
+    nextRank = allOnList.length + 1;
+  } else {
+    const maxRank = allOnList.reduce((m, x) => {
+      const r = x.readers?.[p] || x;
+      return Math.max(m, Number(r.readingTableRank) || 0);
+    }, 0);
+    nextRank = maxRank + 1;
+  }
+  updates.push({ nr: book.nr, onReadingTable: true, readingTableRank: nextRank });
+  const res = store.updateReadingListRanks(updates, { profile: p });
+  if (!silent && res.ok) {
+    const visIdx = getOrderedReadingList(store.books, { profile: p }).findIndex((x) => x.nr === book.nr);
+    const posLabel = visIdx >= 0 ? visIdx + 1 : nextRank;
+    showToast(`La «${getDisplayTitle(book)}» til i leselista (#${posLabel}).`, 'success');
+  }
+  return res;
+}
+
+function restoreBookToReadingListIndex(nr, targetIndex) {
+  const p = store.getActiveProfile();
+  const targetBook = store.books.find((x) => x.nr === nr);
+  if (!targetBook) return;
+  const cur = getOrderedReadingList(store.books, { profile: p, includeReadingNow: true })
+    .filter((x) => x.nr !== nr);
+  const clamped = Math.max(0, Math.min(targetIndex, cur.length));
+  cur.splice(clamped, 0, targetBook);
+  const updates = [];
+  cur.forEach((item, i) => {
+    const r = item.readers?.[p] || item;
+    if (formatReadingTableCell(true, i + 1) !== formatReadingTableCell(r.onReadingTable, r.readingTableRank)) {
+      updates.push({ nr: item.nr, onReadingTable: true, readingTableRank: i + 1 });
+    }
+  });
+  if (updates.length) store.updateReadingListRanks(updates, { profile: p });
+}
+
+function removeBookFromReadingList(book, { withUndo = true } = {}) {
+  const p = store.getActiveProfile();
+  const prevOrdered = getOrderedReadingList(store.books, { profile: p, includeReadingNow: true });
+  const prevIdx = prevOrdered.findIndex((x) => x.nr === book.nr);
+  const clearLegacyTable = p === 'moumi' && /^lesebord\b/i.test(book.rawLoanOrTable || '');
+  const res = store.updateReadingListRanks(
+    [{ nr: book.nr, onReadingTable: false, readingTableRank: null, clearLegacyTable }],
+    { profile: p }
+  );
+  if (withUndo && res.ok) {
+    showToast(`«${getDisplayTitle(book)}» fjernet fra leselista.`, 'info', {
+      label: 'Angre',
+      durationMs: 7000,
+      onClick: () => restoreBookToReadingListIndex(book.nr, Math.max(0, prevIdx)),
+    });
+  }
+  return res;
+}
+
+function moveReadingListItem(nr, direction) {
+  const p = store.getActiveProfile();
+  const visible = getOrderedReadingList(store.books, { profile: p, includeReadingNow: false });
+  const idx = visible.findIndex((x) => x.nr === nr);
+  if (idx === -1) return;
+  const targetIdx = direction === 'top' ? 0 : (direction === 'up' ? idx - 1 : idx + 1);
+  if (targetIdx < 0 || targetIdx >= visible.length || targetIdx === idx) return;
+
+  const [moved] = visible.splice(idx, 1);
+  visible.splice(targetIdx, 0, moved);
+
+  const activeOnTable = getOrderedReadingList(store.books, { profile: p, includeReadingNow: true })
+    .filter((b) => isReadingNow(b.readers?.[p] || b));
+  const combined = [...visible, ...activeOnTable];
+
+  const updates = [];
+  combined.forEach((item, i) => {
+    const r = item.readers?.[p] || item;
+    if (formatReadingTableCell(true, i + 1) !== formatReadingTableCell(r.onReadingTable, r.readingTableRank)) {
+      updates.push({ nr: item.nr, onReadingTable: true, readingTableRank: i + 1 });
+    }
+  });
+  if (updates.length) {
+    store.updateReadingListRanks(updates, { profile: p });
+  }
+  const nextBtn =
+    document.querySelector(`#reading-table-list [data-rl-nr="${nr}"][data-rl-act="${direction}"]:not(:disabled)`) ||
+    document.querySelector(`#reading-table-list [data-rl-nr="${nr}"][data-rl-act]:not(:disabled)`);
+  nextBtn?.focus();
+}
+
+function renderReadingListSection() {
+  const active = store.getActiveProfile();
+  const partner = active === 'moumi' ? 'boubi' : 'moumi';
+  const myList = getOrderedReadingList(store.books, { profile: active });
+  const partnerList = getOrderedReadingList(store.books, { profile: partner });
+  const myPosMap = new Map(myList.map((b, i) => [b.nr, i + 1]));
+  const viewingPartner = state.readingListLens === 'partner';
+  const shownList = viewingPartner ? partnerList : myList;
+
+  const selfBtn = document.getElementById('btn-rllens-self');
+  const partnerBtn = document.getElementById('btn-rllens-partner');
+  if (selfBtn) {
+    selfBtn.textContent = `Min liste (${myList.length})`;
+    selfBtn.classList.toggle('is-active', !viewingPartner);
+    selfBtn.setAttribute('aria-pressed', String(!viewingPartner));
+  }
+  if (partnerBtn) {
+    partnerBtn.textContent = `${PROFILES[partner].shortName} (${partnerList.length})`;
+    partnerBtn.classList.toggle('is-active', viewingPartner);
+    partnerBtn.setAttribute('aria-pressed', String(viewingPartner));
+  }
+
+  const metaEl = document.getElementById('reading-table-meta');
+  if (metaEl) {
+    if (viewingPartner) {
+      metaEl.textContent = `Viser ${PROFILES[partner].fullName} sin leseliste${partnerList.length ? ` (${partnerList.length} ${partnerList.length === 1 ? 'bok' : 'bøker'})` : ''}`;
+    } else {
+      metaEl.textContent = myList.length
+        ? `${myList.length} ${myList.length === 1 ? 'bok' : 'bøker'} i prioritert rekkefølge`
+        : 'Planlegg hva du vil lese fremover';
+    }
+  }
+
+  const listEl = document.getElementById('reading-table-list');
+  if (!listEl) return;
+  listEl.innerHTML = '';
+
+  if (!shownList.length) {
+    const empty = document.createElement('div');
+    empty.className = 'panel-card reading-list-empty';
+    if (viewingPartner) {
+      empty.innerHTML = `<p class="muted">${esc(PROFILES[partner].shortName)} har ingen bøker i leselista ennå.</p>`;
+    } else {
+      empty.innerHTML = `
+        <p class="muted">Leselista di er tom — legg til bøker du vil lese videre, og flytt dem opp og ned i rekkefølge.</p>
+        <button type="button" class="btn btn--secondary btn--sm" id="btn-empty-rl-add">+ Legg til bok</button>
+      `;
+      empty.querySelector('#btn-empty-rl-add')?.addEventListener('click', () => openReadingListPickerModal());
+    }
+    listEl.appendChild(empty);
+    return;
+  }
+
+  shownList.forEach((b, idx) => {
+    const pos = idx + 1;
+    const row = document.createElement('article');
+    row.className = 'reading-list-row';
+    row.setAttribute('role', 'listitem');
+
+    const rankEl = document.createElement('span');
+    rankEl.className = `reading-list-row__rank${idx === 0 ? ' is-top' : ''}`;
+    rankEl.setAttribute('aria-label', `Plass ${pos}`);
+    rankEl.textContent = String(pos);
+    row.appendChild(rankEl);
+
+    row.appendChild(createCoverElement(b, { size: 'xs' }));
+
+    const main = document.createElement('div');
+    main.className = 'reading-list-row__main';
+    const titleBtn = document.createElement('button');
+    titleBtn.type = 'button';
+    titleBtn.className = 'reading-list-row__title btn-link';
+    titleBtn.textContent = getDisplayTitle(b);
+    titleBtn.addEventListener('click', () => openDrawer(b.nr));
+    main.appendChild(titleBtn);
+
+    const sub = document.createElement('div');
+    sub.className = 'reading-list-row__sub';
+    const subParts = [b.author || b.authorSorted || 'Ukjent forfatter'];
+    if (b.shelf) subParts.push(b.shelf.split('(')[0].trim());
+    if (b.pages) subParts.push(`${b.pages} s.`);
+    sub.textContent = subParts.join(' · ');
+    main.appendChild(sub);
+
+    const tags = document.createElement('div');
+    tags.className = 'reading-list-row__tags';
+    const activeReader = b.readers?.[active] || b;
+    const partnerReader = b.readers?.[partner];
+    const isLoaned = (b.ownerStatus || '').toLowerCase() === 'utlånt';
+    if (isPausedReading(viewingPartner ? partnerReader : activeReader)) {
+      tags.insertAdjacentHTML('beforeend', '<span class="status-tag status-tag--reading">På pause</span>');
+    }
+    if ((viewingPartner ? partnerReader : activeReader)?.isRead) {
+      tags.insertAdjacentHTML('beforeend', '<span class="status-tag status-tag--read">Gjenlesing</span>');
+    }
+    if (isLoaned) {
+      tags.insertAdjacentHTML('beforeend', `<span class="status-tag status-tag--loan">Utlånt${b.loanedTo ? `: ${esc(b.loanedTo)}` : ''}</span>`);
+    }
+    if (!viewingPartner && partnerReader) {
+      const pShort = PROFILES[partner].shortName;
+      if (partnerReader.onReadingTable) {
+        tags.insertAdjacentHTML('beforeend', `<span class="partner-tag">Også i ${esc(pShort)}s liste</span>`);
+      } else if (partnerReader.isRead) {
+        tags.insertAdjacentHTML('beforeend', `<span class="partner-tag">${esc(pShort)}: ✓${partnerReader.rating ? ` ${esc(formatStars(partnerReader.rating))}` : ''}</span>`);
+      }
+    }
+    if (tags.children.length) main.appendChild(tags);
+    row.appendChild(main);
+
+    const actions = document.createElement('div');
+    actions.className = 'reading-list-row__actions';
+
+    if (!viewingPartner) {
+      const moveWrap = document.createElement('div');
+      moveWrap.className = 'reading-list-row__move';
+      const displayTitleEsc = esc(getDisplayTitle(b));
+      if (idx >= 2) {
+        moveWrap.insertAdjacentHTML(
+          'beforeend',
+          `<button type="button" class="icon-btn icon-btn--sm" data-rl-nr="${b.nr}" data-rl-act="top" title="Flytt øverst" aria-label="Flytt ${displayTitleEsc} øverst">⤒</button>`
+        );
+      }
+      moveWrap.insertAdjacentHTML(
+        'beforeend',
+        `<button type="button" class="icon-btn icon-btn--sm" data-rl-nr="${b.nr}" data-rl-act="up" ${idx === 0 ? 'disabled' : ''} title="Flytt opp" aria-label="Flytt ${displayTitleEsc} opp">↑</button>` +
+        `<button type="button" class="icon-btn icon-btn--sm" data-rl-nr="${b.nr}" data-rl-act="down" ${idx === shownList.length - 1 ? 'disabled' : ''} title="Flytt ned" aria-label="Flytt ${displayTitleEsc} ned">↓</button>`
+      );
+      moveWrap.querySelector('[data-rl-act="top"]')?.addEventListener('click', () => moveReadingListItem(b.nr, 'top'));
+      moveWrap.querySelector('[data-rl-act="up"]')?.addEventListener('click', () => moveReadingListItem(b.nr, 'up'));
+      moveWrap.querySelector('[data-rl-act="down"]')?.addEventListener('click', () => moveReadingListItem(b.nr, 'down'));
+      actions.appendChild(moveWrap);
+
+      if (!isLoaned) {
+        const startBtn = document.createElement('button');
+        startBtn.type = 'button';
+        startBtn.className = 'btn btn--primary btn--sm';
+        startBtn.dataset.rlAct = 'start';
+        startBtn.textContent = isPausedReading(activeReader) ? 'Fortsett' : (activeReader.isRead ? 'Les på nytt' : 'Start');
+        startBtn.addEventListener('click', () => startReading(b));
+        actions.appendChild(startBtn);
+      }
+
+      const remBtn = document.createElement('button');
+      remBtn.type = 'button';
+      remBtn.className = 'icon-btn icon-btn--sm reading-list-row__remove';
+      remBtn.dataset.rlAct = 'remove';
+      remBtn.title = 'Fjern fra leselista';
+      remBtn.setAttribute('aria-label', `Fjern ${getDisplayTitle(b)} fra leselista`);
+      remBtn.textContent = '✕';
+      remBtn.addEventListener('click', () => removeBookFromReadingList(b));
+      actions.appendChild(remBtn);
+    } else {
+      const myPos = myPosMap.get(b.nr);
+      if (myPos) {
+        const badge = document.createElement('span');
+        badge.className = 'status-tag status-tag--read';
+        badge.textContent = `✓ I din liste (#${myPos})`;
+        actions.appendChild(badge);
+      } else {
+        const addBtn = document.createElement('button');
+        addBtn.type = 'button';
+        addBtn.className = 'btn btn--secondary btn--sm';
+        addBtn.dataset.rlAct = 'add-mine';
+        addBtn.textContent = '+ I min liste';
+        addBtn.addEventListener('click', () => addBookToReadingList(b));
+        actions.appendChild(addBtn);
+      }
+    }
+
+    row.appendChild(actions);
+    listEl.appendChild(row);
+  });
+}
+
+function openReadingListPickerModal() {
+  const active = store.getActiveProfile();
+  const partner = active === 'moumi' ? 'boubi' : 'moumi';
+  const partnerShort = PROFILES[partner].shortName;
+  let mode = 'unread-owned';
+  let query = '';
+
+  openModal(`Legg til i leselista (${PROFILES[active].shortName})`, (body) => {
+    body.innerHTML = `
+      <div class="reading-picker">
+        <input type="search" id="rl-picker-search" class="reading-picker__search" placeholder="Søk tittel, forfatter eller hylle…" autocomplete="off" />
+        <div class="filter-chips" id="rl-picker-chips" style="margin-bottom:0">
+          <button type="button" class="chip is-active" data-rlfilter="unread-owned" aria-pressed="true">Uleste i egne hyller</button>
+          <button type="button" class="chip" data-rlfilter="partner-fav" aria-pressed="false">Lest av ${esc(partnerShort)}</button>
+          <button type="button" class="chip" data-rlfilter="all" aria-pressed="false">Hele katalogen</button>
+        </div>
+        <p class="muted" id="rl-picker-meta" style="font-size:0.78rem"></p>
+        <div id="rl-picker-list" class="reading-picker-list"></div>
+        <div class="form-actions" style="margin-top:4px">
+          <button type="button" class="btn btn--primary" id="btn-rl-picker-done">Ferdig</button>
+        </div>
+      </div>
+    `;
+
+    const searchEl = body.querySelector('#rl-picker-search');
+    const metaEl = body.querySelector('#rl-picker-meta');
+    const listEl = body.querySelector('#rl-picker-list');
+
+    const renderPickerList = () => {
+      const myPosMap = getReadingListPositionMap(active);
+      let pool = store.books.filter((b) => {
+        if (isGivenAway(b)) return false;
+        const lowOwner = (b.ownerStatus || '').toLowerCase();
+        if (lowOwner === 'returnert / fjernet') return false;
+        if (isReadingNow(b)) return false;
+        if (mode === 'unread-owned') {
+          return !b.isRead && lowOwner === 'egen' && Boolean(b.isPhysicalFormat);
+        }
+        if (mode === 'partner-fav') {
+          return Boolean(b.partner?.isRead);
+        }
+        return true;
+      });
+      if (query.trim()) {
+        pool = pool.filter((b) => matchesSearch(b, query));
+      }
+      pool.sort((a, b) => {
+        const aOn = myPosMap.has(a.nr) ? 1 : 0;
+        const bOn = myPosMap.has(b.nr) ? 1 : 0;
+        if (aOn !== bOn) return aOn - bOn;
+        if (Boolean(a.isRead) !== Boolean(b.isRead)) return a.isRead ? 1 : -1;
+        return nbCollator.compare(getDisplayTitle(a), getDisplayTitle(b));
+      });
+
+      const shown = pool.slice(0, 30);
+      if (metaEl) {
+        metaEl.textContent = pool.length
+          ? `Viser ${shown.length} av ${pool.length} bøker — nye bøker legges nederst i leselista.`
+          : 'Ingen bøker matcher søket.';
+      }
+      listEl.innerHTML = '';
+      for (const b of shown) {
+        const row = document.createElement('div');
+        row.className = 'mini-rec';
+        row.appendChild(createCoverElement(b, { size: 'xs' }));
+
+        const info = document.createElement('div');
+        info.className = 'mini-rec__info';
+        info.tabIndex = 0;
+        info.setAttribute('role', 'button');
+        const partnerBadge = b.partner?.isRead
+          ? ` · ${partnerShort}: ✓${b.partner.rating ? ` ${formatStars(b.partner.rating)}` : ''}`
+          : '';
+        info.innerHTML = `
+          <div class="mini-rec__title">${esc(getDisplayTitle(b))}</div>
+          <div class="mini-rec__sub">${esc(b.author || b.authorSorted || 'Ukjent')}${b.shelf ? ` · ${esc(b.shelf.split('(')[0].trim())}` : ''}${b.pages ? ` · ${b.pages} s.` : ''}${esc(partnerBadge)}</div>
+        `;
+        const openFromPicker = () => {
+          const opener = state.lastFocusEl;
+          document.getElementById('modal-backdrop').hidden = true;
+          updateBodyModalLock();
+          if (history.state?.bokillaLayer === 'modal') {
+            try { history.replaceState({ bokillaLayer: 'drawer' }, ''); } catch { /* ignore */ }
+          }
+          openDrawer(b.nr, true);
+          state.lastFocusEl = opener;
+        };
+        info.addEventListener('click', openFromPicker);
+        info.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openFromPicker(); }
+        });
+
+        const pos = myPosMap.get(b.nr);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `btn btn--sm ${pos ? 'btn--ghost' : 'btn--secondary'}`;
+        btn.dataset.pickerNr = String(b.nr);
+        btn.textContent = pos ? `✓ Nr. ${pos} · Fjern` : '+ Legg til';
+        btn.addEventListener('click', () => {
+          const fresh = store.books.find((x) => x.nr === b.nr) || b;
+          if (fresh.onReadingTable) {
+            removeBookFromReadingList(fresh, { withUndo: false });
+          } else {
+            addBookToReadingList(fresh, { silent: true });
+          }
+          renderPickerList();
+        });
+
+        row.appendChild(info);
+        row.appendChild(btn);
+        listEl.appendChild(row);
+      }
+    };
+
+    searchEl.addEventListener('input', () => {
+      query = searchEl.value;
+      renderPickerList();
+    });
+    body.querySelectorAll('#rl-picker-chips .chip').forEach((ch) => {
+      ch.addEventListener('click', () => {
+        mode = ch.dataset.rlfilter;
+        body.querySelectorAll('#rl-picker-chips .chip').forEach((x) => {
+          const on = x.dataset.rlfilter === mode;
+          x.classList.toggle('is-active', on);
+          x.setAttribute('aria-pressed', String(on));
+        });
+        renderPickerList();
+      });
+    });
+    body.querySelector('#btn-rl-picker-done').addEventListener('click', () => closeModal());
+    renderPickerList();
+  });
+}
+
+async function toggleReadingTable(book) {
+  if (book.onReadingTable) {
+    return removeBookFromReadingList(book);
+  }
+  return addBookToReadingList(book);
 }
 
 function updateBodyModalLock() {
@@ -1476,7 +1902,10 @@ function renderDrawer(book) {
            <span class="status-tag status-tag--read">Lest tidligere${book.readCount && book.readCount > 1 ? ` (${book.readCount}×)` : ''}</span>`
         : `<span class="status-tag ${book.isRead ? 'status-tag--read' : 'status-tag--reading'}">${book.isRead ? `Lest${book.readCount && book.readCount > 1 ? ` (${book.readCount}×)` : ''}` : esc(book.readStatus || 'Ulest')}</span>`}
       ${book.rating ? `<span class="status-tag" style="color:var(--gold)">${formatStars(book.rating)}</span>` : ''}
-      ${book.onReadingTable ? '<span class="status-tag status-tag--reading">På Lesebordet</span>' : ''}
+      ${book.onReadingTable ? (() => {
+        const pos = getReadingListPositionMap(store.getActiveProfile()).get(book.nr);
+        return `<span class="status-tag status-tag--reading">I leselista${pos ? ` (#${pos})` : ''}</span>`;
+      })() : ''}
       ${isGivenAway(book) ? '<span class="status-tag status-tag--given">Gitt bort</span>' : ''}
       ${(book.ownerStatus || '').toLowerCase() === 'utlånt' ? `<span class="status-tag status-tag--loan">Utlånt${book.loanedTo ? `: ${esc(book.loanedTo)}` : ''}</span>` : ''}
     </div>
@@ -1493,7 +1922,7 @@ function renderDrawer(book) {
     ${!isReadingNow(book) ? `<button class="btn btn--primary" data-a="start">${isPausedReading(book) ? 'Fortsett lesing' : (book.isRead ? 'Les på nytt' : 'Start lesing')}</button>` : ''}
     ${isReadingNow(book) ? '<button class="btn btn--secondary" data-a="pause">Sett på pause</button>' : ''}
     <button class="btn btn--primary" data-a="finish">${isRereading(book) ? 'Ferdig gjenlest ✓' : (book.isRead ? 'Logg gjenlesing ✓' : 'Ferdiglest ✓')}</button>
-    ${!isGivenAway(book) ? `<button class="btn btn--secondary" data-a="table">${book.onReadingTable ? 'Ta av bordet' : '+ Lesebord'}</button>` : ''}
+    ${!isGivenAway(book) ? `<button class="btn btn--secondary" data-a="table">${book.onReadingTable ? 'Fjern fra leselista' : '+ Leseliste'}</button>` : ''}
     ${isRereading(book) ? '<button class="btn btn--ghost" data-a="cancel-reread">Avbryt gjenlesing</button>' : ''}
     ${!book.isRead && lowStatus !== 'ikke lest ferdig (dnf)' ? '<button class="btn btn--ghost" data-a="dnf">DNF</button>' : ''}
     ${canLoan ? `<button class="btn btn--ghost" data-a="loan">${lowOwner === 'utlånt' ? 'Levert tilbake ✓' : 'Lån ut…'}</button>` : ''}
@@ -1533,7 +1962,10 @@ function renderDrawer(book) {
     else if (p.readStatus && !isReadingNow(p) && !isPausedReading(p)) parts.push(p.readStatus);
     if (!parts.length) parts.push('Ulest');
     if (p.rating) parts.push(formatStars(p.rating));
-    if (p.onReadingTable) parts.push('På lesebordet');
+    if (p.onReadingTable) {
+      const partnerPos = getReadingListPositionMap(book.partnerProfile).get(book.nr);
+      parts.push(`I leselista${partnerPos ? ` (#${partnerPos})` : ''}`);
+    }
     wrap.insertAdjacentHTML(
       'beforeend',
       `<div class="drawer-partner-box">
@@ -1719,6 +2151,7 @@ function openFinishModal(book) {
         tagsRaw: book.tagsRaw || '',
         readingNote: book.readingNote || '',
         onReadingTable: Boolean(book.onReadingTable),
+        readingTableRank: book.readingTableRank ?? null,
       };
 
       const dirty = {
@@ -2148,13 +2581,13 @@ function openBingoModal(sq) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn btn--secondary btn--sm';
-      btn.textContent = b.onReadingTable ? 'Ta av bordet' : '+ Bord';
+      btn.textContent = b.onReadingTable ? '✓ I leselista' : '+ Leseliste';
       btn.addEventListener('click', async () => {
         btn.disabled = true;
         const cur = store.books.find((x) => x.nr === b.nr) || b;
         await toggleReadingTable(cur);
         const fresh = store.books.find((x) => x.nr === b.nr) || cur;
-        btn.textContent = fresh.onReadingTable ? 'Ta av bordet' : '+ Bord';
+        btn.textContent = fresh.onReadingTable ? '✓ I leselista' : '+ Leseliste';
         btn.disabled = false;
       });
       row.appendChild(info);
@@ -2629,6 +3062,15 @@ function wireEvents() {
     });
   });
   document.getElementById('btn-tonight-draw').addEventListener('click', () => renderTonightPicks({ redraw: true }));
+
+  // Leseliste (v3.5)
+  document.getElementById('btn-open-reading-list-picker')?.addEventListener('click', () => openReadingListPickerModal());
+  document.querySelectorAll('#reading-list-lens-group [data-rllens]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.readingListLens = btn.dataset.rllens === 'partner' ? 'partner' : 'self';
+      renderReadingListSection();
+    });
+  });
 
   // Vibes (Del 1.3)
   for (const [id, key] of [['vibe-season', 'season'], ['vibe-mood', 'mood'], ['vibe-tempo', 'tempo']]) {
